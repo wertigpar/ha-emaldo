@@ -64,13 +64,13 @@ class EmaldoScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self._entry = entry
         self._parent = parent
-        # NOTE: device identity is intentionally NOT seeded from the parent
-        # here. `_uid_base()` (number.py / switch.py) derives the AI Battery
-        # Range entities' unique_id from this coordinator's `device_id` for
-        # non-legacy/fan-out devices, so populating it at construction changes
-        # those unique_ids and makes Home Assistant create duplicate entities on
-        # upgrade (#47 "double sensors"). It stays None until the first data
-        # fetch syncs it from the parent, matching the established unique_ids.
+        # NOTE: the raw attributes stay None until the first data fetch copies
+        # them from the parent (see _ensure_client). They are NOT seeded here
+        # because writing them at construction was what changed AI Battery Range
+        # unique_ids on upgrade (#47 "double sensors"). Entity identity does not
+        # read these attributes directly any more — the device_id/_model/
+        # _device_name properties below fall back to the parent, which already
+        # knows the identity at platform-setup time (#82).
         self._device_id: str | None = None
         self._model: str | None = None
         self._device_name: str | None = None
@@ -87,17 +87,25 @@ class EmaldoScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def home_id(self) -> str:
         return self._entry.data[CONF_HOME_ID]
 
+    # Identity read-through (#82): the parent coordinator's identity is
+    # populated before platforms are forwarded (it is seeded from
+    # CONF_DEVICE_ID and its first refresh is awaited in async_setup_entry),
+    # while this coordinator only learns it on its own first fetch. Entity
+    # setup must not depend on that race: _uid_base() and device_info read
+    # these properties, so falling back to the parent keeps unique_ids and
+    # the device entry stable across reloads. Once the first fetch runs,
+    # _ensure_client() copies the same values in, so nothing moves.
     @property
     def device_id(self) -> str | None:
-        return self._device_id
+        return self._device_id or self._parent._device_id
 
     @property
     def device_model(self) -> str | None:
-        return self._model
+        return self._model or self._parent._model
 
     @property
     def device_name(self) -> str | None:
-        return self._device_name
+        return self._device_name or self._parent._device_name
 
     # -- Client management (delegates to parent EmaldoCoordinator) --
 
@@ -118,7 +126,7 @@ class EmaldoScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _fetch_schedule_data(self) -> dict[str, Any]:
         """Fetch schedule + overrides (runs in executor)."""
         client = self._ensure_client()
-        hid, did, model = self.home_id, self._device_id, self._model
+        hid, did, model = self.home_id, self.device_id, self.device_model
 
         schedule = client.get_schedule(hid, did, model)
 
@@ -263,14 +271,14 @@ class EmaldoScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         client = self._ensure_client()
         try:
             return client.get_overrides(
-                self.home_id, self._device_id, self._model
+                self.home_id, self.device_id, self.device_model
             )
         except EmaldoE2ESessionExpired as err:
             _LOGGER.info(
                 "E2E session expired during override retry, invalidating (%s)", err
             )
             client.invalidate_e2e_session(
-                self.home_id, self._device_id, self._model
+                self.home_id, self.device_id, self.device_model
             )
         except EmaldoE2ETimeout as err:
             _LOGGER.info("E2E override retry timed out, skipping (%s)", err)
