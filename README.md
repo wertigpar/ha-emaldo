@@ -911,6 +911,18 @@ cards:
 
 ## Troubleshooting
 
+### The official Emaldo app keeps asking me to sign in again
+
+The vendor API allows **one active login per account**: every `/home/e2e-login/`
+call rotates the home session secret server-side and the relay then sends a
+`force-logout` to the other live client. Home Assistant and the mobile app on
+the *same* account therefore invalidate each other in a loop, which looks like
+"the integration logs the app out".
+
+Use a **separate Emaldo account** for Home Assistant (invite it to the same home
+from the app). That is the only supported arrangement today; there is no client
+side setting that lets two logins on one account coexist.
+
 ### "Authentication failed"
 
 - Verify email and password work in the Emaldo app.
