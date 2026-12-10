@@ -68,8 +68,8 @@ class EmaldoScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # them from the parent (see _ensure_client). They are NOT seeded here
         # because writing them at construction was what changed AI Battery Range
         # unique_ids on upgrade (#47 "double sensors"). Entity identity does not
-        # read these attributes directly any more — the device_id/_model/
-        # _device_name properties below fall back to the parent, which already
+        # read these attributes directly any more — the device_id/device_model/
+        # device_name properties below fall back to the parent, which already
         # knows the identity at platform-setup time (#82).
         self._device_id: str | None = None
         self._model: str | None = None
@@ -97,15 +97,15 @@ class EmaldoScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # _ensure_client() copies the same values in, so nothing moves.
     @property
     def device_id(self) -> str | None:
-        return self._device_id or self._parent._device_id
+        return self._device_id or self._parent._device_id  # noqa: SLF001
 
     @property
     def device_model(self) -> str | None:
-        return self._model or self._parent._model
+        return self._model or self._parent._model  # noqa: SLF001
 
     @property
     def device_name(self) -> str | None:
-        return self._device_name or self._parent._device_name
+        return self._device_name or self._parent._device_name  # noqa: SLF001
 
     # -- Client management (delegates to parent EmaldoCoordinator) --
 

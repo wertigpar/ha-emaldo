@@ -212,8 +212,8 @@ class EmaldoBatteryRangeMarker(
                     try:
                         fresh = client.get_overrides(
                             self.coordinator.home_id,
-                            self.coordinator._device_id,  # noqa: SLF001
-                            self.coordinator._model,      # noqa: SLF001
+                            self.coordinator.device_id,
+                            self.coordinator.device_model,
                         )
                     except (EmaldoConnectionError, EmaldoE2EError):
                         fresh = None
@@ -231,8 +231,8 @@ class EmaldoBatteryRangeMarker(
                             w_emergency = emergency
                     return client.set_battery_range(
                         self.coordinator.home_id,
-                        self.coordinator._device_id,  # noqa: SLF001
-                        self.coordinator._model,      # noqa: SLF001
+                        self.coordinator.device_id,
+                        self.coordinator.device_model,
                         smart_pct=w_smart,
                         emergency_pct=w_emergency,
                         enable=w_enable,

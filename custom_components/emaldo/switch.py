@@ -366,8 +366,8 @@ class EmaldoBatteryRangeOverrideSwitch(
                     client = self.coordinator._ensure_client()  # noqa: SLF001
                     return client.set_battery_range(
                         self.coordinator.home_id,
-                        self.coordinator._device_id,  # noqa: SLF001
-                        self.coordinator._model,  # noqa: SLF001
+                        self.coordinator.device_id,
+                        self.coordinator.device_model,
                         smart_pct=smart,
                         emergency_pct=emergency,
                         enable=enable,
