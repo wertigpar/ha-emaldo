@@ -92,7 +92,7 @@ STEP_USER_DATA_SCHEMA = vol.Schema(
 class EmaldoConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Emaldo."""
 
-    VERSION = 3
+    VERSION = 4
 
     @staticmethod
     @callback

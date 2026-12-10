@@ -92,6 +92,18 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             migrated[CONF_UID_BASE] = derive_uid_base(existing_uids, home_id)
         hass.config_entries.async_update_entry(entry, data=migrated, version=3)
 
+    if entry.version < 4:
+        # v4 refreshes the reported app version to the current vendor release.
+        # Only values that are known stale defaults are rewritten, so a
+        # deliberately pinned version survives the migration.
+        migrated = dict(entry.data)
+        if migrated.get(CONF_APP_VERSION) in {
+            "2.8.1", "2.8.2", "2.8.3", "2.8.4",
+            "2.8.5", "2.8.6", "2.8.7", "2.8.8", "3.0.0",
+        }:
+            migrated[CONF_APP_VERSION] = DEFAULT_APP_VERSION
+        hass.config_entries.async_update_entry(entry, data=migrated, version=4)
+
     return True
 
 
@@ -169,12 +181,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # App-version gate visibility (app 3.0.1): advisory only. Our request
         # envelope never carries the reported version, so the vendor gate can
         # be observed but not enforced against us. Never block setup on it.
-        async def _check_app_version() -> None:
+        def _fetch_version_state() -> dict | None:
             try:
                 client = power_coordinator._ensure_client()  # noqa: SLF001
-                info = await hass.async_add_executor_job(client.check_version)
+                return client.check_version()
             except Exception:  # noqa: BLE001 - best effort only
-                return
+                return None
+
+        async def _check_app_version() -> None:
+            info = await hass.async_add_executor_job(_fetch_version_state)
             notice = version_notice(info)
             if notice:
                 _LOGGER.warning(notice)

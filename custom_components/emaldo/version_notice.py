@@ -13,14 +13,14 @@ from __future__ import annotations
 from typing import Any
 
 
-def version_notice(info: dict[str, Any] | None) -> str | None:
+def version_notice(info: Any) -> str | None:
     """Return a warning line for the vendor version gate, or None."""
     if not isinstance(info, dict):
         return None
     latest = info.get("version")
     if not isinstance(latest, str) or not latest:
         return None
-    if info.get("must") == 1:
+    if int(info.get("must") or 0) == 1:
         return (
             "Emaldo app version gate: the vendor marks %s as mandatory — "
             "handshakes may stop working for older clients; update "
