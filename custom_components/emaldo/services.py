@@ -446,7 +446,7 @@ async def async_handle_set_slot_range(hass: HomeAssistant, call: ServiceCall) ->
                 coord, client = _get_coordinator_and_client(
                     hass, coordinator_key="schedule", device_id=device_id
                 )
-                hid, did, model = coord.home_id, coord._device_id, coord._model
+                hid, did, model = coord.home_id, coord.device_id, coord.device_model
 
                 current = client.get_overrides(hid, did, model)
                 if current is None and coord.data:
@@ -521,7 +521,7 @@ async def async_handle_set_slot_range(hass: HomeAssistant, call: ServiceCall) ->
                     hass, coordinator_key="schedule", device_id=device_id,
                 )
                 if fb_client.set_override(
-                    fb_coord.home_id, fb_coord._device_id, fb_coord._model,
+                    fb_coord.home_id, fb_coord.device_id, fb_coord.device_model,
                     bytes(slots), high_marker=high, low_marker=low,
                     battery_range_override=bro,
                 ):
@@ -578,7 +578,7 @@ async def async_handle_apply_bulk_schedule(
                 coord, client = _get_coordinator_and_client(
                     hass, coordinator_key="schedule", device_id=device_id
                 )
-                hid, did, model = coord.home_id, coord._device_id, coord._model
+                hid, did, model = coord.home_id, coord.device_id, coord.device_model
 
                 # Resolve omitted header fields — cache wins over the fresh
                 # read so a garbage frame never gets echoed back as a write
@@ -635,7 +635,7 @@ async def async_handle_apply_bulk_schedule(
                 hass, coordinator_key="schedule", device_id=device_id,
             )
             if fb_client.set_override(
-                fb_coord.home_id, fb_coord._device_id, fb_coord._model,
+                fb_coord.home_id, fb_coord.device_id, fb_coord.device_model,
                 bytes(slot_values), high_marker=high, low_marker=low,
                 battery_range_override=bro,
             ):
@@ -725,7 +725,7 @@ def _reset_one_device(
             coord, client = _get_coordinator_and_client(
                 hass, coordinator_key="schedule", device_id=device_id
             )
-            hid, did, model = coord.home_id, coord._device_id, coord._model
+            hid, did, model = coord.home_id, coord.device_id, coord.device_model
 
             if reset_all:
                 # Resolve omitted header fields — cache wins over the fresh
@@ -853,7 +853,7 @@ def _reset_one_device(
                 hass, coordinator_key="schedule", device_id=device_id
             )
             if fb_client.set_override(
-                fb_coord.home_id, fb_coord._device_id, fb_coord._model,
+                fb_coord.home_id, fb_coord.device_id, fb_coord.device_model,
                 slot_bytes, high_marker=high, low_marker=low,
                 battery_range_override=bro,
             ):
@@ -1283,7 +1283,7 @@ async def async_handle_set_battery_range(
                 coord, client = _get_coordinator_and_client(
                     hass, coordinator_key="schedule", device_id=device_id
                 )
-                hid, did, model = coord.home_id, coord._device_id, coord._model
+                hid, did, model = coord.home_id, coord.device_id, coord.device_model
                 ov = (coord.data or {}).get("overrides") or {}
                 cached_slots = bytes(ov["slots"]) if ov.get("slots") else None
                 ok = client.set_battery_range(
