@@ -1,5 +1,38 @@
 # Changes
 
+## v1.0.0-beta55
+
+### Fixed
+
+- **A reload could create a second "Emaldo Battery" device with duplicate
+  schedule entities** (AI Battery Range override, AI Emergency reserve,
+  AI Smart reserve, Active mode, Plan source, Schedule chart). The schedule
+  coordinator only learns the device identity on its first fetch, which now
+  runs as a background task, so entity setup could win the race and fall back
+  to the home_id ("Emaldo Battery") identity. The coordinator's identity
+  properties now read through to the parent coordinator, whose identity is
+  already known before platforms are set up, so unique_ids and the device
+  entry are identical on every reload (#82).
+
+  Installs that had already hit the race keep the previously created
+  home-scoped schedule entities as orphans; delete the leftover copies once.
+  The #70 migration only covers entries stamped with the legacy (`home`) UID
+  scheme, so no automatic rename is attempted for `device` entries.
+
+### Changed
+
+- **Reported app version is now 3.0.1**, matching the current vendor app
+  release. The vendor's version gate (`/domain/getappversionstate/`) is now
+  logged once at setup, so a future mandatory-update cutoff is visible in the
+  log before it can affect handshakes. Nothing in the API request envelope
+  carries this version, so the gate remains advisory for this integration.
+
+### Documented
+
+- **The official app signing out repeatedly is a vendor limitation, not an
+  integration fault**: one login per account, and every login rotates the home
+  session secret (#83). The README now explains the separate-account fix.
+
 ## v1.0.0-beta54
 
 ### Fixed
