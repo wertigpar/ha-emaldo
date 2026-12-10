@@ -40,6 +40,7 @@ from .uid_base import (
     has_legacy_uid,
     legacy_mode,
 )
+from .version_notice import version_notice
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -164,6 +165,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 rebound["id"],
                 rebound.get("model"),
             )
+
+        # App-version gate visibility (app 3.0.1): advisory only. Our request
+        # envelope never carries the reported version, so the vendor gate can
+        # be observed but not enforced against us. Never block setup on it.
+        async def _check_app_version() -> None:
+            try:
+                client = power_coordinator._ensure_client()  # noqa: SLF001
+                info = await hass.async_add_executor_job(client.check_version)
+            except Exception:  # noqa: BLE001 - best effort only
+                return
+            notice = version_notice(info)
+            if notice:
+                _LOGGER.warning(notice)
+
+        entry.async_create_background_task(
+            hass, _check_app_version(), f"{DOMAIN}_version_check"
+        )
 
         selected_device_id = entry.data.get(CONF_DEVICE_ID)
         devices_to_setup: list[dict[str, str | None]] = [
