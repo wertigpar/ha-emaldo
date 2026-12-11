@@ -12,9 +12,7 @@
   to the home_id ("Emaldo Battery") identity. The coordinator's identity
   properties now read through to the parent coordinator, whose identity is
   already known before platforms are set up, so unique_ids and the device
-  entry are identical on every reload (#82). Existing entries refresh their
-  reported version through a config-entry migration (v3 to v4) that rewrites
-  only known old defaults, so a deliberately pinned version is kept.
+  entry are identical on every reload (#82).
 
   Installs that had already hit the race keep the previously created
   home-scoped schedule entities as orphans; delete the leftover copies once.
@@ -28,6 +26,9 @@
   logged once at setup, so a future mandatory-update cutoff is visible in the
   log before it can affect handshakes. Nothing in the API request envelope
   carries this version, so the gate remains advisory for this integration.
+  Existing entries pick this up through a config-entry migration (v3 to v4)
+  that rewrites only known old defaults, so a deliberately pinned version is
+  kept.
 
 ### Documented
 

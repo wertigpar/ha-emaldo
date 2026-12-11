@@ -1037,8 +1037,8 @@ async def async_handle_set_ev_schedule(
             try:
                 creds = client.e2e_login(
                     power_coord.home_id,
-                    power_coord._device_id,  # noqa: SLF001
-                    power_coord._model,      # noqa: SLF001
+                    power_coord.device_id,
+                    power_coord.device_model,
                 )
                 return set_ev_charging_mode_smart(
                     creds, EV_MODE_SCHEDULED,
@@ -1159,8 +1159,8 @@ async def async_handle_backfill_solar(
     def _fetch_history():
         client = power_coord._ensure_client()  # noqa: SLF001
         hid = power_coord.home_id
-        did = power_coord._device_id  # noqa: SLF001
-        model = power_coord._model  # noqa: SLF001
+        did = power_coord.device_id
+        model = power_coord.device_model
 
         all_days = {}
         for day_offset in range(-1, -days, -1):  # skip today (offset=0)
@@ -1366,8 +1366,8 @@ async def async_handle_set_scheduled_mode(
             try:
                 creds = client.e2e_login(
                     power_coord.home_id,
-                    power_coord._device_id,  # noqa: SLF001
-                    power_coord._model,      # noqa: SLF001
+                    power_coord.device_id,
+                    power_coord.device_model,
                 )
                 write_smart, write_emergency = smart, emergency
                 if write_smart is None or write_emergency is None:
