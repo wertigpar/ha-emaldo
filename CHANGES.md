@@ -7,12 +7,14 @@
 - **A reload could create a second "Emaldo Battery" device with duplicate
   schedule entities** (AI Battery Range override, AI Emergency reserve,
   AI Smart reserve, Active mode, Plan source, Schedule chart). The schedule
-  coordinator only learns the device identity on its first fetch, which now
+  coordinator only learns the device identity on its first fetch, which
   runs as a background task, so entity setup could win the race and fall back
   to the home_id ("Emaldo Battery") identity. The coordinator's identity
   properties now read through to the parent coordinator, whose identity is
   already known before platforms are set up, so unique_ids and the device
-  entry are identical on every reload (#82).
+  entry are identical on every reload (#82). Existing entries refresh their
+  reported version through a config-entry migration (v3 to v4) that rewrites
+  only known old defaults, so a deliberately pinned version is kept.
 
   Installs that had already hit the race keep the previously created
   home-scoped schedule entities as orphans; delete the leftover copies once.

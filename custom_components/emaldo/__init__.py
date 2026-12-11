@@ -40,7 +40,7 @@ from .uid_base import (
     has_legacy_uid,
     legacy_mode,
 )
-from .version_notice import version_notice
+from .version_notice import migrated_app_version, version_notice
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -97,11 +97,11 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # Only values that are known stale defaults are rewritten, so a
         # deliberately pinned version survives the migration.
         migrated = dict(entry.data)
-        if migrated.get(CONF_APP_VERSION) in {
-            "2.8.1", "2.8.2", "2.8.3", "2.8.4",
-            "2.8.5", "2.8.6", "2.8.7", "2.8.8", "3.0.0",
-        }:
-            migrated[CONF_APP_VERSION] = DEFAULT_APP_VERSION
+        refreshed = migrated_app_version(
+            migrated.get(CONF_APP_VERSION), DEFAULT_APP_VERSION
+        )
+        if refreshed is not None:
+            migrated[CONF_APP_VERSION] = refreshed
         hass.config_entries.async_update_entry(entry, data=migrated, version=4)
 
     return True
