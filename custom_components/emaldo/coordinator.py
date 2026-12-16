@@ -74,6 +74,7 @@ from .const import (
     STREAM_FIRST_FRAME_WAIT,
 )
 from .emaldo_lib.const import DEFAULT_MARKER_HIGH, DEFAULT_MARKER_LOW
+from .parallel_guard import count_home_units, is_parallel_home
 from .realtime_sanity import (
     REALTIME_POWER_ABS_MAX_W,
     get_invalid_realtime_power_channels,
@@ -207,14 +208,21 @@ class EmaldoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @property
     def is_multi_unit(self) -> bool:
-        """True when the backend reports more than one BMT for this home."""
-        info = self._master_bmt
-        if not info:
-            return False
-        try:
-            return int(info.get("unit_count") or 0) > 1
-        except (TypeError, ValueError):
-            return False
+        """True when this home runs more than one unit ("parallel" install).
+
+        The backend's own ``unit_count`` is not trusted on its own: a verified
+        two-unit home reported ``unit_count`` 1 while naming a master (#88).
+        A home therefore counts as multi-unit when the backend says so *or*
+        when HA itself sees several units sharing this home's id.
+
+        A missing master keeps this *False*: the backend names no master for a
+        home it does not consider multi-unit, so a stale second entry cannot
+        flip this on.
+        """
+        hass = getattr(self, "hass", None)
+        data = getattr(hass, "data", None)
+        domain_data = data.get(DOMAIN) if isinstance(data, dict) else None
+        return is_parallel_home(self._master_bmt, domain_data, self.home_id)
 
     @property
     def is_master_device(self) -> bool:
@@ -1752,35 +1760,20 @@ class EmaldoRealtimeCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
     def _home_unit_count(self) -> int:
         """Return how many units HA sees for this home across all entries.
 
-        Mirrors ``EmaldoParallelStatusSensor._home_unit_count``: the unit count
-        guards the 0x49 probe, so it must work even when the backend refuses to
-        name a master (``masterBmtId is null``).
+        Delegates to :func:`parallel_guard.count_home_units` so the probe gate
+        and ``EmaldoCoordinator.is_multi_unit`` can never disagree about what a
+        parallel home is. It must work even when the backend refuses to name a
+        master (``masterBmtId is null``).
         """
-        hass = getattr(self, "hass", None)
-        if hass is None:
-            return 1
-        base = getattr(hass, "data", None) or {}
-        base_domain = base.get(DOMAIN) or {}
-        if not isinstance(base_domain, dict):
-            return 1
         try:
-            my_home_id = self._parent.home_id
-        except Exception:  # noqa: BLE001 - entry may lack a home id
+            hass = getattr(self, "hass", None)
+            hass_data = getattr(hass, "data", None)
+            domain_data = (
+                hass_data.get(DOMAIN) if isinstance(hass_data, dict) else None
+            )
+            return count_home_units(domain_data, self._parent.home_id)
+        except Exception:  # noqa: BLE001 - diagnostics only
             return 1
-        if my_home_id is None:
-            return 1
-        total = 0
-        for value in base_domain.values():
-            if not isinstance(value, dict) or "devices" not in value:
-                continue
-            devs = value.get("devices") or []
-            if not devs:
-                continue
-            first_dev = devs[0] or {}
-            power = first_dev.get("power")
-            if getattr(power, "home_id", None) == my_home_id:
-                total += len(devs)
-        return max(total, 1)
 
     def _clustering_probe_reason(self) -> str | None:
         """Return why the 0x49 probe is allowed here, or None when it is not.

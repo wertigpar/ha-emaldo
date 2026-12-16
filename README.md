@@ -226,6 +226,13 @@ still come from 0x30. Check `power_flow_source`, `power_flow_clustering_gate` an
 applied and which unit is leading. Tracked in
 [issue #77](https://github.com/wertigpar/ha-emaldo/issues/77).
 
+**Schedule writes are per device.** `set_slot_range`, `apply_bulk_schedule` and
+`set_scheduled_mode` write to the selected unit's own schedule. On a parallel home the cluster
+master re-applies the family plan afterwards, so the relay accepts the write but the Emaldo app
+can keep showing AI mode; the integration logs a warning on every such write. Cluster-scoped
+schedule writes are not implemented yet —
+[issue #88](https://github.com/wertigpar/ha-emaldo/issues/88).
+
 ### Schedule Sensors
 
 Updated on the configured polling schedule.

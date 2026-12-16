@@ -37,6 +37,7 @@ from .emaldo_lib.exceptions import (
 )
 
 from .const import DOMAIN
+from .parallel_guard import cached_range_markers, log_parallel_schedule_notice
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -447,6 +448,7 @@ async def async_handle_set_slot_range(hass: HomeAssistant, call: ServiceCall) ->
                     hass, coordinator_key="schedule", device_id=device_id
                 )
                 hid, did, model = coord.home_id, coord.device_id, coord.device_model
+                log_parallel_schedule_notice(coord, _LOGGER)
 
                 current = client.get_overrides(hid, did, model)
                 if current is None and coord.data:
@@ -579,6 +581,7 @@ async def async_handle_apply_bulk_schedule(
                     hass, coordinator_key="schedule", device_id=device_id
                 )
                 hid, did, model = coord.home_id, coord.device_id, coord.device_model
+                log_parallel_schedule_notice(coord, _LOGGER)
 
                 # Resolve omitted header fields — cache wins over the fresh
                 # read so a garbage frame never gets echoed back as a write
@@ -1369,6 +1372,7 @@ async def async_handle_set_scheduled_mode(
                     power_coord.device_id,
                     power_coord.device_model,
                 )
+                log_parallel_schedule_notice(power_coord, _LOGGER)
                 write_smart, write_emergency = smart, emergency
                 if write_smart is None or write_emergency is None:
                     # The range must come from 0x5B. It is carried in bytes 2-3 of
@@ -1377,10 +1381,28 @@ async def async_handle_set_scheduled_mode(
                     # the user set via set_battery_range.
                     current = read_reserve_mode_config(creds)
                     if current is None:
+                        # 0x5B does not always answer (issue #88: it answered on
+                        # the same home minutes later). The 0x1B snapshot already
+                        # holds the pair, and it is what set_battery_range wrote,
+                        # so use it instead of failing the call.
+                        cached = cached_range_markers(power_coord)
+                        if cached is not None:
+                            _LOGGER.info(
+                                "0x5B did not answer; using cached battery "
+                                "range (emergency=%d%%, smart=%d%%)",
+                                cached[0], cached[1],
+                            )
+                            current = {
+                                "smart": cached[1],
+                                "emergency": cached[0],
+                            }
+                    if current is None:
                         raise EmaldoE2EError(
-                            "Could not read the current battery range (opcode 0x5B), "
-                            "so set_scheduled_mode would have to guess it. Pass "
-                            "smart_pct and emergency_pct explicitly, or retry."
+                            "Could not read the current battery range (opcode 0x5B) "
+                            "and no cached range is available, so "
+                            "set_scheduled_mode would have to guess it. Pass "
+                            "smart_pct and emergency_pct explicitly, or call "
+                            "set_battery_range first."
                         )
                     if write_smart is None:
                         write_smart = current["smart"]

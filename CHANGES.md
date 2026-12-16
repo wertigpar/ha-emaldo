@@ -1,5 +1,33 @@
 # Changes
 
+## v1.0.0-beta56
+
+### Fixed
+
+- **`set_scheduled_mode` no longer fails when the battery-range read
+  (opcode 0x5B) does not answer**: it falls back to the range markers the
+  integration already holds from the override snapshot, and only refuses when
+  no usable pair exists. The read is not reliably available — on the reporting
+  installation it answered on some calls and timed out on others — so an
+  intermittent miss no longer makes the service raise while the same values
+  are already known locally (#88).
+
+- **Parallel homes are detected even when the backend under-reports the unit
+  count**: `is_multi_unit` now also accepts the signal the clustering probe
+  already uses — several units sharing this home's id — so a verified two-unit
+  home no longer reports `multi_unit=False`. The backend named the master but
+  reported `unit_count` 1, which silently disabled the aggregate readout path
+  that depends on it (#88).
+
+### Documented
+
+- **Parallel (multi-unit) homes are read-only for scheduling**: schedule
+  writes go to one device and the cluster master then re-applies the family
+  plan, so the relay accepts the write and the Emaldo app can still show AI
+  mode. Every schedule write now logs this limitation, and the README section
+  on multi-unit installations explains it. Cluster-scoped schedule writes are
+  not implemented yet (#88).
+
 ## v1.0.0-beta55
 
 ### Fixed
