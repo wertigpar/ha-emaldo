@@ -292,3 +292,15 @@ set_battery_range:
       example: true
       selector:
         boolean:
+
+export_cloud_identity:
+  name: Export cloud identity
+  description: >
+    Saves the battery's cloud-issued identity (E2E end and group ids, end and
+    chat secrets, account user id), its device record and the firmware versions
+    the cloud reports to emaldo_cloud_identity/<device_id>.json in the Home
+    Assistant config directory (file mode 0600). Only Emaldo's cloud can hand
+    out this identity; the file is what a local takeover such as emaldo-local
+    needs if the cloud goes away. Uses the credentials the integration already
+    holds, so it does not log in again. The file holds secrets: keep it private.
+    Accepts device_id like the other services; without it the first battery is used.

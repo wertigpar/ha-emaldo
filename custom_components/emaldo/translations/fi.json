@@ -63,6 +63,11 @@
     }
   },
   "entity": {
+    "button": {
+      "export_cloud_identity": {
+        "name": "Vie pilvi-identiteetti"
+      }
+    },
     "sensor": {
       "battery_soc": { "name": "Akun varaus" },
       "battery_charged_today": { "name": "Akku ladattu tänään" },
