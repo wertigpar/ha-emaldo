@@ -92,6 +92,38 @@ _LOGGER = logging.getLogger(__name__)
 _CLUSTERING_HOME_STATE: dict[str, dict] = {}
 
 
+
+def parse_grid_rewards(raw: Any) -> dict[str, Any] | None:
+    """Turn a ``get_fcr`` result into Grid Rewards values in major units.
+
+    Returns None when the summary carries no ``total_ar`` (nothing to show).
+    Amounts come in minor units (1/100 of the currency).
+    """
+    if not isinstance(raw, dict) or raw.get("total_ar") is None:
+        return None
+
+    def major(key: str) -> float | None:
+        value = raw.get(key)
+        if value is None:
+            return None
+        try:
+            return round(float(value) / 100, 2)
+        except (TypeError, ValueError):
+            return None
+
+    total = major("total_ar")
+    if total is None:
+        return None
+    return {
+        "total": total,
+        "this_month": major("monthly_pr"),
+        "last_month": major("last_monthly_pr"),
+        "today": major("daily_pr"),
+        "currency": raw.get("currency") or None,
+        "model_type": raw.get("last_month_model_type") or None,
+    }
+
+
 class EmaldoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Slow coordinator for REST battery/power data (60s)."""
 
@@ -144,6 +176,17 @@ class EmaldoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._contract_fetch_started: bool = False
         self._contract_store: Store = Store(
             hass, 1, f"emaldo_facility_id_{entry.entry_id}"
+        )
+        # Grid Rewards (balancing income) from the FCR revenue summary — the
+        # same totals the app shows on its Grid Rewards page. Home-level and
+        # slow-moving, so fetched at most once an hour; the last-known values
+        # are persisted so the sensors keep their value and unit across a
+        # restart or a failed fetch.
+        self._grid_rewards: dict = {}
+        self._grid_rewards_loaded: bool = False
+        self._grid_rewards_next_fetch: float = 0.0
+        self._grid_rewards_store: Store = Store(
+            hass, 1, f"emaldo_grid_rewards_{entry.entry_id}"
         )
         self._dual_power_fail_count: int = 0
         self._dual_power_fail_since: float | None = None
@@ -491,6 +534,8 @@ class EmaldoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     await self._save_contract_cache()
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("Balance contract fetch failed: %s", err)
+        # Grid Rewards: at most once an hour, best-effort.
+        await self._async_refresh_grid_rewards(client)
         # Emergency charge window â€” one-shot restore at integration start so
         # a restart in the middle of a session keeps the switch on (#79).
         if not self._emergency_cache_loaded:
@@ -541,7 +586,52 @@ class EmaldoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "emergency_charge_start_unix": self._emergency_charge_start_unix,
             "emergency_charge_end_unix": self._emergency_charge_end_unix,
             "contract": self._contract,
+            "grid_rewards": self._grid_rewards,
         }
+
+    #: Seconds between two Grid Rewards fetches.
+    _GRID_REWARDS_INTERVAL_S = 3600
+
+    async def _async_refresh_grid_rewards(self, client: EmaldoClient) -> None:
+        """Fetch the Grid Rewards summary when it is due; keep the last values.
+
+        ``get_fcr`` returns amounts in minor units (1/100 of ``currency``):
+        ``total_ar`` is the total income paid so far (the app's *Total
+        Income*), ``monthly_pr`` / ``last_monthly_pr`` the estimate for this
+        and the previous month and ``daily_pr`` the estimate for today.
+        """
+        if not self._grid_rewards_loaded:
+            self._grid_rewards_loaded = True
+            try:
+                stored = await self._grid_rewards_store.async_load()
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("Grid Rewards cache load failed: %s", err)
+                stored = None
+            if isinstance(stored, dict) and stored:
+                self._grid_rewards = stored
+        now = time.monotonic()
+        if now < self._grid_rewards_next_fetch:
+            return
+        self._grid_rewards_next_fetch = now + self._GRID_REWARDS_INTERVAL_S
+        try:
+            raw = await self.hass.async_add_executor_job(
+                client.get_fcr, self.home_id
+            )
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Grid Rewards fetch failed: %s", err)
+            return
+        parsed = parse_grid_rewards(raw)
+        if parsed is None:
+            _LOGGER.debug("Grid Rewards summary had no total: %s", raw)
+            return
+        parsed["fetched_at"] = datetime.now().astimezone().isoformat(
+            timespec="seconds"
+        )
+        self._grid_rewards = parsed
+        try:
+            await self._grid_rewards_store.async_save(parsed)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Grid Rewards cache save failed: %s", err)
 
     async def _load_contract_cache(self) -> None:
         """Load the last-known Facility ID (GSRN) values from storage."""
