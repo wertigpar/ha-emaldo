@@ -81,6 +81,17 @@ The protocol is documented in [docs/PROTOCOL.md](docs/PROTOCOL.md) and the sessi
 [docs/architecture.md](docs/architecture.md).
 
 
+| Component | Role |
+|---|---|
+| Battery and inverter | Execute commands within hardware and safety limits. |
+| Emaldo app | Manages accounts, operating modes and installation settings. |
+| Emaldo internal AI | Builds the battery’s own schedule. |
+| Emaldo integration | Exposes readings, controls and actions in Home Assistant. |
+| Battery Optimizer (optional) | Calculates an alternative plan and sends it through this integration. |
+| Your automations | Apply any additional rules you configure. |
+
+You can monitor the battery, build dashboards and control it manually without Battery Optimizer.
+
 ## Prerequisites
 
 | Requirement | Details |
@@ -112,7 +123,7 @@ The protocol is documented in [docs/PROTOCOL.md](docs/PROTOCOL.md) and the sessi
 
 1. **Create a second Emaldo account** for Home Assistant and invite it to your home from the app. The app and Home Assistant cannot share one login ([why](#the-official-emaldo-app-keeps-asking-me-to-sign-in-again)).
 2. **Install** the integration ([HACS](#hacs)) and add it with the new account's email and password. Leave every other field at its pre-filled value.
-3. **Check the connection:** the **Realtime connection** diagnostic sensor should read `connected` and **Battery power** should update every few seconds.
+3. **[Check the connection](#checking-the-realtime-connection):** the **Realtime connection** diagnostic sensor should read `connected` and **Battery power** should update every few seconds.
 4. **Check the app settings** that work underneath the integration: [Emaldo app settings](#emaldo-app-settings-that-affect-the-integration).
 5. **Optional:** run `emaldo.backfill_solar` once to fill the Energy Dashboard with past solar production, and add a card from [DASHBOARDS.md](DASHBOARDS.md).
 6. **To let Home Assistant plan the battery**, install [Battery Optimizer](https://github.com/wertigpar/ha-battery-optimizer), which writes its plan through this integration.
@@ -184,6 +195,16 @@ Mixed source: slow REST polling (daily totals) and fast E2E polling (realtime po
 | **Consumption** | W | Household load power |
 | **Additional load power** | W | Additional household load (positive = consuming) |
 | **Other load power** | W | Other household load (positive = consuming) |
+
+#### Understanding power direction
+
+| Sensor | Positive power | Negative power |
+|---|---|---|
+| Battery power | Discharging | Charging |
+| Grid power | Importing | Exporting |
+
+For example, **−2,000 W** of battery power means the battery is charging at
+2 kW. At the same time, **+3,000 W** of grid power means the home is importing 3 kW.
 
 ### Power Core-only Realtime Sensors
 
@@ -326,12 +347,20 @@ The sensor uses `device_class: enum`. It is best-effort — if the E2E connectio
 | **Facility ID consumption** | Consumption metering point ID (GSRN) from the balance-contract info, when Emaldo has one |
 | **Facility ID production** | Production metering point ID (GSRN) from the balance-contract info, when Emaldo has one |
 
+#### Checking the realtime connection
+
+| Realtime connection | Meaning | What to do |
+|---|---|---|
+| `connected` | Communication is working. | After startup, check `last_success` for the first fresh reading. |
+| `stale` | No fresh frame for more than 28 seconds. | Check `last_success` and, in stream mode, `stream_last_frame_age_s`. |
+| `reconnecting` | The last communication attempt failed. | Check internet access, UDP connectivity and account conflicts. |
+
+Home Assistant may still display earlier values. Before using a reading in an
+automation, check that the connection is healthy and the data is recent.
+
 #### Power-flow validity attributes
 
-The **Realtime connection** sensor's state is `connected`, `stale` (polls succeed but no fresh
-frame has arrived for 28 s; the power sensors keep their last values) or `reconnecting` (the
-transport failed). It also carries attributes describing the last power-flow frame, so
-that a reading of exactly 0 W can be told apart from a channel the backend did not populate:
+The **Realtime connection** sensor also reports details of the latest frame.
 
 | Attribute | Meaning |
 |---|---|
@@ -345,9 +374,7 @@ that a reading of exactly 0 W can be told apart from a channel the backend did n
 | `power_flow_clustering_gate` | Why the clustering probe is armed: `master` (backend named this device the master) or `home_units` (the integration sees more than one unit for the home); absent when the probe is disabled |
 | `power_flow_clustering_probe` | Outcome of the last clustering probe: `result` (`ok`, `empty`, `error`), `gate`, `device_id`, `leader` (the unit that produced the shared reading) and the decoded values when it succeeded |
 
-A channel listed in `power_flow_zero_channels` while its matching `power_flow_*_valid` flag
-is `true` means the device has the sensor, but the backend did not fill that channel in the
-frame — the value is not a measurement.
+A zero reading alone cannot tell you whether the device measured zero or the backend omitted data. See [Power sensor reads 0 W](#power-sensor-reads-0-w).
 
 ### Control Entities
 
@@ -505,9 +532,19 @@ schedule writes are not implemented yet —
 
 ## Services
 
-Every service also takes an optional `device_id` — the Emaldo device ID, not the Home Assistant
-device ID — to target one battery when the entry manages several; without it the service uses the
-primary device. Marker parameters (`high_marker`, `low_marker`) accept 1–100.
+Use the Emaldo `device_id` to target one battery. This is the ID from Emaldo,
+not the Home Assistant device registry ID. Most actions target the first device when no ID is supplied.
+**Reset and refresh apply to every configured device by default.**
+Marker parameters (`high_marker`, `low_marker`) accept 1–100.
+
+### Choosing a schedule
+
+| | Scheduled mode | Slot overrides |
+|---|---|---|
+| Resolution | 1 hour | 15 minutes |
+| Period | Recurring weekday and weekend patterns | 96 slots per day |
+| Action | `emaldo.set_scheduled_mode` | `emaldo.set_slot_range` or `emaldo.apply_bulk_schedule` |
+| Use case | Repeat a weekly routine | Adjust individual slots as prices or forecasts change |
 
 ### `emaldo.set_slot_range`
 
@@ -518,9 +555,9 @@ Override a time range with a specific charge/discharge action.
 | `start_time` | time | yes | Start time (HH:MM) |
 | `end_time` | time | yes | End time (HH:MM) |
 | `action` | select | yes | One of: `charge-low`, `charge-high`, `charge-100`, `idle`, `discharge-low`, `discharge-high`, `clear` |
-| `high_marker` | int | no | High battery threshold %. Omit to reuse the device's current marker — the integration never invents a value. |
+| `high_marker` | int | no | High battery threshold %. Omit to reuse the device's current marker. |
 | `low_marker` | int | no | Low battery threshold %. Omit to reuse the device's current marker. |
-| `battery_range_override` | boolean | no | true = constrain the AI to the marker band; false (default) leaves Battery Range in AI mode, where the markers are stored but not applied |
+| `battery_range_override` | boolean | no | `true` constrains the AI to the band. `false` lets the AI choose. Omit to keep the current setting when available. |
 
 ```yaml
 service: emaldo.set_slot_range
@@ -537,9 +574,9 @@ Push a full 96-slot override array. Used by the [Battery Optimizer](https://gith
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `slots` | list[int] | yes | 96 integers (0–255) |
-| `high_marker` | int | no | High battery threshold %. Omit to reuse the device's current marker — the integration never invents a value. |
+| `high_marker` | int | no | High battery threshold %. Omit to reuse the device's current marker. |
 | `low_marker` | int | no | Low battery threshold %. Omit to reuse the device's current marker. |
-| `battery_range_override` | boolean | no | true = constrain the AI to the marker band; false (default) leaves Battery Range in AI mode, where the markers are stored but not applied |
+| `battery_range_override` | boolean | no | `true` constrains the AI to the band. `false` lets the AI choose. Omit to keep the current setting when available. |
 
 Slot 0 is 00:00–00:15 local time and slot 95 is 23:45–24:00; the values are explained in
 [Slot Encoding](#slot-encoding). The example charges to 20 % at 01:00–02:00 and to 72 % at
@@ -559,26 +596,35 @@ data:
 
 ### `emaldo.reset_to_internal`
 
-Clear overrides, returning to the Emaldo AI schedule.
+> [!WARNING]
+> Without `device_id`, `emaldo.reset_to_internal` resets overrides on **all configured
+> Emaldo devices**. Omitting both times resets all 96 slots, even if `all` is false.
+> To limit the reset, provide a device ID, both times and leave `all` false.
+
+Clear overrides, returning to the Emaldo AI schedule. Replace the placeholder in the second example with your Emaldo device ID.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
+| `device_id` | string | no | Omit to reset all configured devices. |
 | `start_time` | time | no | Start time (HH:MM). Omit for full reset. |
 | `end_time` | time | no | End time (HH:MM). Omit for full reset. |
 | `all` | boolean | no | If true, reset all 96 slots (default: false) |
-| `high_marker` | int | no | High battery threshold %. Omit to reuse the device's current marker — the integration never invents a value. |
+| `high_marker` | int | no | High battery threshold %. Omit to reuse the device's current marker. |
 | `low_marker` | int | no | Low battery threshold %. Omit to reuse the device's current marker. |
-| `battery_range_override` | boolean | no | true = constrain the AI to the marker band; false (default) leaves Battery Range in AI mode, where the markers are stored but not applied |
+| `battery_range_override` | boolean | no | `true` constrains the AI to the band. `false` lets the AI choose. Omit to keep the current setting when available. |
 
 ```yaml
-# Reset all overrides
+# Reset all slots on every configured device
 service: emaldo.reset_to_internal
 data:
   all: true
+```
 
-# Reset a time range
+```yaml
+# Reset a time range on one device
 service: emaldo.reset_to_internal
 data:
+  device_id: "YOUR_EMALDO_DEVICE_ID"
   start_time: "01:00"
   end_time: "05:00"
 ```
@@ -590,6 +636,8 @@ Manually trigger an immediate schedule and override data refresh. Useful after A
 ```yaml
 service: emaldo.refresh_schedule
 ```
+
+`emaldo.refresh_schedule` also covers all devices when the ID is omitted.
 
 ### `emaldo.set_ev_schedule`
 
@@ -612,6 +660,11 @@ data:
 ### `emaldo.backfill_solar`
 
 Imports historical solar production into Home Assistant long-term statistics (`emaldo:solar_energy_backfill`) for Energy Dashboard continuity.
+
+Run this once after setup. Before importing, the integration attempts to clear
+previously imported statistics under `emaldo:solar_energy_backfill`. Repeating
+the import with a shorter period can remove older imported days. It also tries
+to find the start of live solar sensor history to avoid counting the same days twice.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -701,7 +754,7 @@ most common reason a marker appears to do nothing:
 | Battery range band | `high_marker` + `low_marker` + `battery_range_override` | The SoC window the AI is allowed to work within |
 
 **The band only applies when override mode is on.** `battery_range_override` is
-byte 2 of the override payload. With it `false` — the default — the markers are
+byte 2 of the override payload. With it set to `false`, the markers are
 stored but the battery stays in **AI mode** and keeps choosing its own range, so
 a read-back returns the AI's values instead of the ones you sent. The same flag
 is exposed as a switch:
@@ -712,11 +765,10 @@ target:
   entity_id: switch.emaldo_battery_ai_battery_range_override
 ```
 
-**Omitted markers are echoed back, not defaulted.** If you leave `high_marker` or
-`low_marker` out of a call, the integration re-writes the device's current
-markers instead of guessing. This is deliberate — it stops an unrelated override
-write from silently resetting your battery range. Pass them explicitly whenever
-the value matters.
+**Omitted settings.** Slot writes and resets try to preserve the existing
+`high_marker`, `low_marker` and `battery_range_override` values. If neither
+cached nor current values are available, the integration falls back to default
+markers and a disabled override. Set the values explicitly when they matter.
 
 **Read back after refreshing.** The coordinator's override snapshot only updates
 on the schedule poll (default 10 minutes) or on an explicit
@@ -754,17 +806,17 @@ service: emaldo.refresh_schedule
 For `emaldo.apply_bulk_schedule` — which optimizers use — pass the markers and the
 flag in the same call, exactly as the first example does.
 
-The most common cause of "my markers are ignored" is the flag being left out:
+If Battery Range override is off, omitting the flag leaves it off:
 
 ```yaml
 service: emaldo.set_slot_range
 data:
   start_time: "01:00"
-  end_time: "05:05"
+  end_time: "05:00"
   action: charge-low
   high_marker: 55
   low_marker: 15
-  # battery_range_override omitted -> AI keeps choosing the range
+  # Omitted battery_range_override preserves the existing setting when available.
 ```
 
 ## Slot Encoding
@@ -850,6 +902,18 @@ and **UPS reserve** numbers, and the **Peak shaving status** sensor shows the cu
 
 ### Battery mode and reserves
 
+| Setting | What it controls |
+|---|---|
+| AI Smart reserve | Reserve target for the internal AI. |
+| AI Emergency reserve | Emergency threshold used by the battery strategy. |
+| Peak reserve | Capacity held for peak shaving. |
+| UPS reserve | Capacity held for backup power on supported systems. |
+| Battery Range override | Whether the AI must use the configured reserve band. |
+| Battery Optimizer Min SoC | Lower planning limit in the optional optimizer. |
+
+Battery Optimizer can also write the Emergency reserve. If a value keeps changing,
+check which app, integration or automation writes it before adding another rule.
+
 - **The app's AI mode re-applies its own battery range.** The AI Smart and Emergency reserves can
   jump back to the app's values on a fixed cadence (every 6 hours in one installation) without any
   write from Home Assistant ([#72](https://github.com/wertigpar/ha-emaldo/issues/72)). Switching the
@@ -876,6 +940,32 @@ Example cards live in [DASHBOARDS.md](DASHBOARDS.md):
 ![Battery schedule timeline](images/schedule-timeline.png)
 
 ## FAQ
+
+| What you see | What to check first |
+|---|---|
+| The app keeps signing you out | Use a separate account for Home Assistant. See [Quick Start](#quick-start). |
+| Power readings stop changing | Check [Realtime connection](#checking-the-realtime-connection) and the last successful update. |
+| The battery charges in bursts at the same state of charge | Check [Peak Shaving](#peak-shaving-fixed-peak-reserve) in the app. |
+| Charging starts and stops near 100% | Check for surplus solar production and [Third-party PV](#third-party-pv-behavior). |
+| Reserve values change unexpectedly | Check [which controller writes each reserve](#battery-mode-and-reserves). |
+| The battery ignores a schedule | Check Active mode, Plan source and [parallel installation limits](#multi-unit-parallel-installations). |
+| A dashboard card is blank | Check [entity IDs and card requirements](DASHBOARDS.md#before-copying-a-card). |
+| A module shows no charge level | Check the module’s SoC sensor in **Developer Tools → States** and confirm that realtime data is current. |
+| Tomorrow’s schedule is missing | Check whether tomorrow’s prices and the next day’s schedule are available. See [Events](#events). |
+| Charging power is lower than expected | Check [Total load and phase limits](#why-is-charging-power-below-the-rated-power). |
+
+### Does the integration work without internet access?
+
+No. Home Assistant uses Emaldo’s cloud API and relay infrastructure for authentication,
+data and control. End-to-end encryption protects the device communication, but the
+connection still needs internet access.
+
+### Why is charging power below the rated power?
+
+Check **Total load** under **Energy Settings** in the Emaldo app. A heavily loaded
+phase can limit grid charging even when total household consumption looks low.
+Battery temperature, state of charge and inverter limits can also reduce power.
+Ask your installer before raising the limit so it stays within your installation’s rating.
 
 ### Why are my entity IDs not `sensor.emaldo_battery_*`?
 
@@ -972,12 +1062,18 @@ Work through these in order:
 
 ### Power sensor reads 0 W
 
-- Check the `power_flow_zero_channels` attribute on the **Realtime connection** sensor. A
-  channel listed there came back as exactly 0 in the last frame.
-- If the channel is listed *and* the matching `power_flow_*_valid` flag is `true`, the device
-  has the sensor but the backend did not fill that channel in the frame — the value is not a
-  measurement. See [Power-flow validity attributes](#power-flow-validity-attributes).
-- If the channel is *not* listed, the reading is a real measurement of zero.
+A channel in `power_flow_zero_channels` returned exactly zero in the latest frame.
+The list alone cannot distinguish a genuine zero from missing data. Its absence
+does not confirm a measurement either.
+
+| Reading | What to check |
+|---|---|
+| Battery at 0 W | State of charge, active schedule and reserves |
+| Solar at 0 W in daylight | PV configuration and third-party PV settings |
+| Several channels at 0 W | Connection freshness, available validity flags and the app at the same time |
+| Frozen readings | Time of the last successful update |
+| Parallel units at 0 W | Clustering diagnostics and the master unit |
+
 - In a multi-unit ("parallel") install this is known backend behaviour — see
   [Multi-unit (parallel) installations](#multi-unit-parallel-installations). Check
   `power_flow_clustering_gate` (is the probe armed at all?) and `power_flow_clustering_probe`

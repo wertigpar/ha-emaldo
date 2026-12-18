@@ -1,8 +1,16 @@
 # Dashboard Examples
 
-Example Lovelace cards for the [Emaldo Battery integration](README.md). The entity IDs assume the device is
-called *Emaldo Battery* (`sensor.emaldo_battery_*`); replace the prefix with your own device name, for example
-`sensor.power_store_*`. The schedule charts read the [Schedule chart attributes](README.md#schedule-chart-attributes).
+Example Lovelace cards for the [Emaldo Battery integration](README.md).
+
+## Before copying a card
+
+Check the entity IDs under **Developer Tools → States**. For example, a Power
+Store may use `sensor.power_store_battery_soc` instead of
+`sensor.emaldo_battery_battery_soc`. Replace the prefix throughout each card.
+For the module template, set `variables.device` once. Install ApexCharts Card
+for the charts and Button Card for the modules through HACS.
+
+The schedule charts read the [Schedule chart attributes](README.md#schedule-chart-attributes).
 
 ## Contents
 
@@ -241,7 +249,8 @@ cards:
 ## Button Card — Battery Modules
 
 One card per battery module with its SoC, stored energy, maximum capacity, health and
-temperature, coloured red below 20 %, amber below 50 % and green above. It reads the
+temperature, coloured red below 20 %, amber below 50 % and green from 50 % upward.
+A missing or unavailable SoC displays a grey card and a dash. It reads the
 [Per-Module Battery Sensors](README.md#per-module-battery-sensors), so it works for any number of
 modules.
 
@@ -266,14 +275,15 @@ button_card_templates:
     custom_fields:
       bat: |
         [[[
-          const soc = parseFloat(states[`sensor.${variables.device}_module${variables.module}_soc`]?.state) || 0;
+          const soc = parseFloat(states[`sensor.${variables.device}_module${variables.module}_soc`]?.state);
+          if (!Number.isFinite(soc)) return "";
           return `<div class="shell"><div class="cap"></div>
                   <div class="fill" style="height:calc((100% - 6px) * ${soc / 100})"></div></div>`;
         ]]]
       txt: |
         [[[
           const v = k => parseFloat(states[`sensor.${variables.device}_module${variables.module}_${k}`]?.state);
-          const f = (x, d) => isNaN(x) ? '–' : x.toFixed(d);
+          const f = (x, d) => !Number.isFinite(x) ? '–' : x.toFixed(d);
           return `<div class="lbl">Module ${variables.module}</div>
                   <div class="soc">${f(v('soc'), 0)} %</div>
                   <div class="sub">${f(v('stored_energy') / 1000, 2)} of ${f(v('maximum_capacity') / 1000, 2)} kWh
@@ -286,8 +296,8 @@ button_card_templates:
         - border-radius: 16px
         - background: |
             [[[
-              const soc = parseFloat(states[`sensor.${variables.device}_module${variables.module}_soc`]?.state) || 0;
-              const c = soc < 20 ? '#e53935' : soc < 50 ? '#f9a825' : '#43a047';
+              const soc = parseFloat(states[`sensor.${variables.device}_module${variables.module}_soc`]?.state);
+              const c = !Number.isFinite(soc) ? '#808080' : soc < 20 ? '#e53935' : soc < 50 ? '#f9a825' : '#43a047';
               return `linear-gradient(135deg, ${c}40, ${c}0f)`;
             ]]]
       grid:
