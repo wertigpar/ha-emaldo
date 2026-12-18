@@ -871,6 +871,7 @@ Example cards live in [DASHBOARDS.md](DASHBOARDS.md):
 | [Battery Schedule Timeline](DASHBOARDS.md#apexcharts--battery-schedule-timeline) — charge/discharge/idle and internal vs override per slot, today and tomorrow | apexcharts-card |
 | [Solar Forecast + Price](DASHBOARDS.md#apexcharts--solar-forecast--price) — the schedule's solar forecast and price on one chart | apexcharts-card |
 | [Sensor Cards — Real-time Power](DASHBOARDS.md#sensor-cards--real-time-power) — SoC, battery, grid and load power in a row | built-in cards |
+| [Button Card — Battery Modules](DASHBOARDS.md#button-card--battery-modules) — one card per module with SoC, stored energy, health and temperature | button-card |
 
 ![Battery schedule timeline](images/schedule-timeline.png)
 

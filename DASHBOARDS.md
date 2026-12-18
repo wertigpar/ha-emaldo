@@ -9,6 +9,7 @@ called *Emaldo Battery* (`sensor.emaldo_battery_*`); replace the prefix with you
 - [ApexCharts — Battery Schedule Timeline](#apexcharts--battery-schedule-timeline)
 - [ApexCharts — Solar Forecast + Price](#apexcharts--solar-forecast--price)
 - [Sensor Cards — Real-time Power](#sensor-cards--real-time-power)
+- [Button Card — Battery Modules](#button-card--battery-modules)
 
 
 ## ApexCharts — Battery Schedule Timeline
@@ -235,4 +236,94 @@ cards:
     entity: sensor.emaldo_battery_consumption
     name: Load
     icon: mdi:home-lightning-bolt
+```
+
+## Button Card — Battery Modules
+
+One card per battery module with its SoC, stored energy, maximum capacity, health and
+temperature, coloured red below 20 %, amber below 50 % and green above. It reads the
+[Per-Module Battery Sensors](README.md#per-module-battery-sensors), so it works for any number of
+modules.
+
+![Battery module cards](images/battery-modules.png)
+
+Requires [button-card](https://github.com/custom-cards/button-card) from HACS. Add the
+template once at the top of the dashboard (**Edit dashboard → ⋮ → Raw configuration
+editor**), and set `device` to the device part of your entity IDs (`emaldo_battery` in
+`sensor.emaldo_battery_module1_soc`):
+
+```yaml
+button_card_templates:
+  emaldo_module:
+    variables:
+      device: emaldo_battery   # the device part of your entity IDs, e.g. power_store
+      module: 1
+    show_name: false
+    show_icon: false
+    show_state: false
+    tap_action:
+      action: none
+    custom_fields:
+      bat: |
+        [[[
+          const soc = parseFloat(states[`sensor.${variables.device}_module${variables.module}_soc`]?.state) || 0;
+          return `<div class="shell"><div class="cap"></div>
+                  <div class="fill" style="height:calc((100% - 6px) * ${soc / 100})"></div></div>`;
+        ]]]
+      txt: |
+        [[[
+          const v = k => parseFloat(states[`sensor.${variables.device}_module${variables.module}_${k}`]?.state);
+          const f = (x, d) => isNaN(x) ? '–' : x.toFixed(d);
+          return `<div class="lbl">Module ${variables.module}</div>
+                  <div class="soc">${f(v('soc'), 0)} %</div>
+                  <div class="sub">${f(v('stored_energy') / 1000, 2)} of ${f(v('maximum_capacity') / 1000, 2)} kWh
+                  · health ${f(v('health'), 0)} % · ${f(v('temperature'), 0)} °C</div>`;
+        ]]]
+    styles:
+      card:
+        - height: 104px
+        - padding: 0 16px
+        - border-radius: 16px
+        - background: |
+            [[[
+              const soc = parseFloat(states[`sensor.${variables.device}_module${variables.module}_soc`]?.state) || 0;
+              const c = soc < 20 ? '#e53935' : soc < 50 ? '#f9a825' : '#43a047';
+              return `linear-gradient(135deg, ${c}40, ${c}0f)`;
+            ]]]
+      grid:
+        - grid-template-areas: '"bat txt"'
+        - grid-template-columns: 60px 1fr
+      custom_fields:
+        txt:
+          - justify-self: start
+          - text-align: left
+    extra_styles: |
+      .shell { position: relative; width: 32px; height: 54px; border: 4px solid var(--primary-text-color);
+               border-radius: 8px; box-sizing: border-box; }
+      .cap { position: absolute; top: -9px; left: 6px; width: 12px; height: 6px;
+             background: var(--primary-text-color); border-radius: 3px 3px 0 0; }
+      .fill { position: absolute; left: 3px; right: 3px; bottom: 3px;
+              background: var(--primary-text-color); border-radius: 3px; }
+      .lbl { font-size: 12px; letter-spacing: .12em; opacity: .7; text-transform: uppercase; }
+      .soc { font-size: 28px; font-weight: 700; line-height: 1.15; }
+      .sub { font-size: 13px; opacity: .75; }
+```
+
+Then add one card per module:
+
+```yaml
+type: vertical-stack
+cards:
+  - type: custom:button-card
+    template: emaldo_module
+    variables:
+      module: 1
+  - type: custom:button-card
+    template: emaldo_module
+    variables:
+      module: 2
+  - type: custom:button-card
+    template: emaldo_module
+    variables:
+      module: 3
 ```
