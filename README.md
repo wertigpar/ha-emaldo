@@ -10,6 +10,26 @@
 
 A Home Assistant custom integration for [Emaldo](https://emaldo.com/) battery systems. Provides real-time power monitoring, battery state tracking, schedule visualization, and full override control via services.
 
+## Contents
+
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Prerequisites](#prerequisites)
+- [Installation](#installation)
+- [Quick Start](#quick-start)
+- [Configuration](#configuration)
+- [Entities](#entities)
+- [Multi-unit (parallel) installations](#multi-unit-parallel-installations)
+- [Services](#services)
+- [Battery range and markers](#battery-range-and-markers)
+- [Slot Encoding](#slot-encoding)
+- [Events](#events)
+- [Emaldo app settings that affect the integration](#emaldo-app-settings-that-affect-the-integration)
+- [Dashboard Examples](#dashboard-examples)
+- [FAQ](#faq)
+- [Troubleshooting](#troubleshooting)
+- [Architecture](#architecture)
+
 ## Features
 
 - **Real-time + daily energy sensors** — Battery SoC/capacity/power, grid power/import/export, load power/energy, solar power/energy, EV charge power
@@ -24,20 +44,61 @@ A Home Assistant custom integration for [Emaldo](https://emaldo.com/) battery sy
 - **Manual selling** — Switch + target kWh number for direct E2E grid-export selling (opcode 0x80/0x81)
 - **Emergency charge** — Force-charge the battery during a scheduled time window; configure start/end time entities then activate the switch (or automate via a service call)
 - **AI Battery Range controls** — Smart/Emergency reserve sliders and override switch
-- **Resilient polling** — On API failures, sensors keep their last-known values while exponential-backoff retries recover automatically (60 s → 120 s → 4 min → … capped at 30 min)
+- **Peak shaving controls** — Fixed Peak Reserve switch, Peak/UPS reserve numbers and a status sensor
+- **Accessory monitoring** — Cabinet water sensor(s) and inverter fan packs, as shown on the app's Accessories screen
+- **Resilient polling** — On a failed schedule fetch, the schedule sensors keep their last-known values while exponential-backoff retries recover automatically (60 s → 120 s → 4 min → … capped at 30 min); realtime sensors restore their last value across restarts
 - **Next-day schedule event** — Fires `emaldo_next_day_schedule_ready` when tomorrow's schedule appears
 - **Reconfigure without removing** — Update credentials or app version via the Reconfigure menu
 - **Multi-unit awareness** — Detects a parallel ("multi-unit") installation, reports which unit is the master, and exposes frame validity flags that distinguish a measured 0 W from a channel the backend did not populate
+
+## How it works
+
+The integration talks to the Emaldo cloud the same way the app does: HTTPS for account data,
+daily totals and the AI schedule, and an end-to-end encrypted UDP channel through Emaldo's relay
+for realtime readings and every write to the battery.
+
+```mermaid
+flowchart LR
+    REST[REST poller] -->|HTTPS| API[Emaldo API]
+    SCH[Schedule] -->|HTTPS| API
+    RT[Realtime] <-->|UDP E2E| RELAY[E2E relay]
+    SCH <-->|UDP E2E| RELAY
+    CTRL[Controls] -->|UDP E2E| RELAY
+    API --- BAT[Battery]
+    RELAY --- BAT
+```
+
+| Node | What it is | Cadence |
+|---|---|---|
+| REST poller | `EmaldoCoordinator`: battery and power stats, daily energy totals, EV mode, multi-unit lookup | 60 s |
+| Schedule | `EmaldoScheduleCoordinator`: AI schedule, prices and solar forecast over HTTPS, override slots and markers over E2E | **Schedule interval** option (default 600 s) |
+| Realtime | `EmaldoRealtimeCoordinator`: power flow (stream or poll), battery-module scan, balancing, sell and peak-shaving state, accessories | 5 s |
+| Controls | Switches, numbers, time entities and services; each write goes to the device over E2E | On demand |
+| Emaldo API | `api.emaldo.com`, HTTPS 443 | |
+| E2E relay | `e2e2.emaldo.com`, UDP 1050 | |
+
+The protocol is documented in [docs/PROTOCOL.md](docs/PROTOCOL.md) and the session model in
+[docs/architecture.md](docs/architecture.md).
+
 
 ## Prerequisites
 
 | Requirement | Details |
 |---|---|
-| **Home Assistant** ||
-| **Emaldo account** | Email + password for the Emaldo app |
-| **Network** | Internet access to `api.emaldo.com` and UDP access to the E2E server |
+| **Home Assistant** | 2024.1.0 or newer (the minimum in `hacs.json`) |
+| **Emaldo account** | Email + password for the Emaldo app. Use a separate account for Home Assistant, invited to the same home — see [one login per account](#the-official-emaldo-app-keeps-asking-me-to-sign-in-again) |
+| **Network** | Internet access to `api.emaldo.com` (HTTPS) and outbound UDP to the E2E server `e2e2.emaldo.com` port 1050 |
 
 ## Installation
+
+### HACS
+
+1. Click the **Open your Home Assistant instance** badge above, or add `https://github.com/wertigpar/ha-emaldo` in **HACS → ⋮ → Custom repositories** with the category **Integration**.
+2. Download **Emaldo Battery** in HACS.
+3. Restart Home Assistant.
+4. Go to **Settings → Devices & Services → Add Integration → Emaldo Battery**.
+
+### Manual
 
 1. Copy the `emaldo` folder into your Home Assistant `custom_components/` directory.
 
@@ -47,6 +108,16 @@ A Home Assistant custom integration for [Emaldo](https://emaldo.com/) battery sy
 
 3. Go to **Settings → Devices & Services → Add Integration → Emaldo Battery**.
 
+## Quick Start
+
+1. **Create a second Emaldo account** for Home Assistant and invite it to your home from the app. The app and Home Assistant cannot share one login ([why](#the-official-emaldo-app-keeps-asking-me-to-sign-in-again)).
+2. **Install** the integration ([HACS](#hacs)) and add it with the new account's email and password. Leave every other field at its pre-filled value.
+3. **Check the connection:** the **Realtime connection** diagnostic sensor should read `connected` and **Battery power** should update every few seconds.
+4. **Check the app settings** that work underneath the integration: [Emaldo app settings](#emaldo-app-settings-that-affect-the-integration).
+5. **Optional:** run `emaldo.backfill_solar` once to fill the Energy Dashboard with past solar production, and add a card from [DASHBOARDS.md](DASHBOARDS.md).
+6. **To let Home Assistant plan the battery**, install [Battery Optimizer](https://github.com/wertigpar/ha-battery-optimizer), which writes its plan through this integration.
+
+
 ## Configuration
 
 ### Config Flow
@@ -55,11 +126,11 @@ A Home Assistant custom integration for [Emaldo](https://emaldo.com/) battery sy
 |---|---|
 | **Email** | Your Emaldo account email |
 | **Password** | Your Emaldo account password |
-| **App ID** | *(optional, only for testing)* Leave empty for default |
-| **App Secret** | *(optional, only for testing)* Leave empty for default |
-| **App Version** | *(optional, only for testing)* Leave empty for default |
-| **Device ID** | *(optional, only for testing)* Leave empty for default |
+| **App ID** | *(only for testing)* Pre-filled with the default; leave it |
+| **App Secret** | *(only for testing)* Pre-filled with the default; leave it |
+| **App Version** | Pre-filled with the app version the integration was built against; change it only if Emaldo starts requiring a newer app version |
 | **Home ID** | *(optional)* Leave empty to auto-detect |
+| **Device ID** | *(optional, only for testing)* Leave empty for default |
 
 ### Reconfiguring credentials
 
@@ -83,10 +154,10 @@ After setup, configure the integration via **Configure**:
 
 | Option | Description | Default |
 |---|---|---|
-| **Schedule interval** | Schedule polling interval in seconds (60–600) | `600` (10 minutes) |
-| **Realtime stream mode** | Enable the realtime E2E stream for fast power updates | `true` |
+| **Schedule interval** | Schedule polling interval in seconds (60–600). **Active mode** and **Plan source** also recompute every minute without an API call | `600` (10 minutes) |
+| **Realtime stream mode** | Enable the realtime E2E stream for fast power updates. Turn it off (poll mode) if realtime data stalls on your network, for example behind a strict NAT or firewall that drops the device's pushed packets | `true` |
 
-## Sensors
+## Entities
 
 ### Power & Energy Sensors
 
@@ -100,7 +171,7 @@ Mixed source: slow REST polling (daily totals) and fast E2E polling (realtime po
 | Sensor | Unit | Description |
 |---|---|---|
 | **Battery SoC** | % | Current state of charge |
-| **Total energy** | Wh | Battery lifetime energy; `maximum_capacity_wh` attribute exposes total capacity |
+| **Total energy** | Wh | Energy stored right now, summed over all battery modules (E2E module scan). Attributes: `maximum_capacity_wh` (sum of the modules' maximum capacity) and `module_count` |
 | **Battery charged today** | kWh | Energy charged today (cumulative) |
 | **Battery discharged today** | kWh | Energy discharged today (cumulative) |
 | **Solar energy today** | kWh | Total solar production today (internal strings + third-party PV) |
@@ -116,7 +187,7 @@ Mixed source: slow REST polling (daily totals) and fast E2E polling (realtime po
 
 ### Power Core-only Realtime Sensors
 
-Available on Power Core models (e.g. `PC1-*`, `PC3-*`).
+Available on Power Core models (e.g. `PC1-*`, `PC3-*`); not created for `PS1-BAK10-HS10`, `VB1-BAK5-HS10`, `HP5001`, `PSE1` or `PSE2`.
 
 | Sensor | Unit | Description |
 |---|---|---|
@@ -128,33 +199,138 @@ Available on Power Core models (e.g. `PC1-*`, `PC3-*`).
 
 One set of sensors per physical battery module, registered dynamically on the first successful battery poll. Slot-based `unique_id` values (module position, not serial) — stable across reconnects.
 
+All module sensors are diagnostic entities, so they appear under **Diagnostic** on the device page and are left out of auto-generated dashboards. Each one carries the attributes `slot_index`, `serial_number` and `battery_soc`.
+
 | Sensor | Unit | Description |
 |---|---|---|
 | **Battery Module N Model** | — | Module model (diagnostic) |
-| **Battery Module N SoC** | % | Module state of charge |
+| **Battery Module N SoC** | % | Module state of charge (diagnostic) |
 | **Battery Module N Current** | A | Module current (diagnostic) |
 | **Battery Module N Health** | % | State of health / capacity retention (diagnostic) |
 | **Battery Module N Cycles** | — | Charge/discharge cycle count (diagnostic) |
 | **Battery Module N Stored energy** | Wh | Energy currently stored (diagnostic) |
 | **Battery Module N Maximum capacity** | Wh | Maximum storable energy (diagnostic) |
-| **Battery Module N Temperature** | °C | BMS temperature |
+| **Battery Module N Temperature** | °C | BMS temperature (diagnostic) |
 | **Battery Module N Cell A temperature** | °C | Cell A temperature (diagnostic) |
 | **Battery Module N Cell B temperature** | °C | Cell B temperature (diagnostic) |
 | **Battery Module N Nominal capacity** | Wh | Rated capacity (diagnostic) |
 | **Battery Module N Voltage** | V | Pack voltage (diagnostic) |
 | **Battery Module N Serial** | — | Module serial number (diagnostic) |
-| **Battery Module N Position** | — | Physical slot position (diagnostic) |
+| **Battery Module N Position** | — | Physical slot position, e.g. `Cabinet 1, Module 2` (diagnostic) |
+
+**Reading the module sensors:**
+
+- **Nominal capacity** is the rated capacity the module reports about itself. It can differ from the
+  datasheet: a module sold as 5.12 kWh has been seen to report 5000 Wh.
+- **Maximum capacity** is what the module's BMS currently measures as its full energy. It drifts with
+  age and calibration and can be a little above or below the nominal value, so comparing the two
+  tells you more than **Health** alone.
+- **Cycles** are counted by each module's own BMS, not per pack. Partial cycles add up (two
+  half-discharges count as one cycle), and modules in the same cabinet drift apart by a few cycles
+  over time even though they always charge together.
+
+### Accessory Sensors
+
+The same accessories the app shows on its Accessories screen, read over E2E. They stay `unknown`
+until the first accessory scan has completed.
+
+| Sensor | States | Description |
+|---|---|---|
+| **Water sensor** | `dry`, `wet`, `unknown` | Water sensor in the battery cabinet. Installations with more than one cabinet get **Water sensor 2**, **3** and **4** once the scan has confirmed the extra cabinets |
+| **Fan pack 01/02/03** | `stopped`, `running`, `fault`, `unknown` | Inverter fan pack per phase (diagnostic); `fault` when the inverter reports a fan exception |
+
+### Schedule Sensors
+
+Updated on the configured polling schedule.
+
+| Sensor | Description |
+|---|---|
+| **Plan source** | Whether the current slot is `Internal` (AI schedule) or `Override` |
+| **Active mode** | The effective action of the current slot (e.g. `Charge`, `Discharge`, `Idle`, `charge-high (72%)`) |
+| **Schedule chart** | Numeric mode of current slot (1/0/−1) with full schedule data in attributes |
+
+### Schedule Chart Attributes
+
+The **Schedule chart** sensor exposes the full schedule as extra state attributes for dashboard visualization:
+
+```json
+{
+  "start_date": "2026-03-19",
+  "schedule": [
+    {
+      "t": "2026-03-19T00:00:00+02:00",
+      "mode": 0,
+      "state": "Idle",
+      "price": 1.23,
+      "solar": 0,
+      "source": "internal"
+    },
+    {
+      "t": "2026-03-19T01:00:00+02:00",
+      "mode": 1,
+      "state": "Charge",
+      "price": 2.45,
+      "solar": 0,
+      "source": "override"
+    },
+    ...
+  ],
+  "slot_count": 192,
+  "gap_minutes": 15
+}
+```
+
+- `schedule[].t`: ISO 8601 timestamp with timezone
+- `schedule[].mode`: `1` = charge, `−1` = discharge, `0` = idle
+- `schedule[].state`: `"Charge"`, `"Discharge"`, or `"Idle"` — human-readable label for timeline charts
+- `schedule[].price`: Market price × 100, i.e. cents (öre) per kWh in your currency
+- `schedule[].solar`: Solar forecast value (W), `0` when no solar
+- `schedule[].source`: `"override"` = set by user/optimizer, `"internal"` = battery AI schedule
+- `ai_raw`: the AI schedule *before* overrides are applied, as `{t, mode}` pairs with `t` in Unix seconds — use it to compare your overrides with what the AI wanted
+- `slot_count`: `96` until the next day's schedule is published, then `192` (see [Events](#events))
+
+`schedule` and `ai_raw` are excluded from the recorder, so read them from the current state (as the
+chart cards in [DASHBOARDS.md](DASHBOARDS.md) do), not from history.
+
+### Real-time Balancing Sensor
+
+Read via E2E together with the sell and manual-selling state: every 6th realtime read in poll mode (about every 30 s) and every 24th in stream mode (about every 2 minutes). Best-effort — unavailable when E2E is unreachable.
+
+| Sensor | Description |
+|---|---|
+| **Balancing state** | Current grid frequency regulation state — one of the [values below](#balancing-state-values) |
+
+#### Balancing State Values
+
+| Value | Meaning |
+|---|---|
+| `idle` | Battery is not participating in any grid balancing service |
+| `pre_balancing` | Battery is on hold, balancing is imminent |
+| `fcr_n` | Actively providing FCR-N (Normal Frequency Containment Reserve) |
+| `fcr_d_up` | Actively providing FCR-D Up (Disturbance reserve, upward regulation) |
+| `fcr_d_down` | Actively providing FCR-D Down (Disturbance reserve, downward regulation) |
+| `fcr_d_up_down` | Actively providing FCR-D Up+Down (bidirectional disturbance reserve) |
+| `mfrr_up` | Providing mFRR Up (manual Frequency Restoration Reserve, upward) |
+| `mfrr_down` | Providing mFRR Down (manual Frequency Restoration Reserve, downward) |
+| `balancing_failed` | The balancing session ended with an error reported by the Emaldo server |
+
+The sensor uses `device_class: enum`. It is best-effort — if the E2E connection fails it returns `unknown` until the next successful poll.
 
 ### Diagnostic Sensors
 
 | Sensor | Description |
 |---|---|
 | **Realtime connection** | E2E realtime session health/state, plus power-flow frame validity (see below) |
-| **Parallel status** | Whether the home is a multi-unit ("parallel") install, and whether this device is the master unit |
+| **Parallel status** | Whether the home is a multi-unit ("parallel") install, and whether this device is the master unit — see [Multi-unit (parallel) installations](#multi-unit-parallel-installations) |
+| **Peak shaving status** | `on`/`off` for the Fixed Peak Reserve setting; attributes carry the reserve percentages and the peak schedule (`peak_shaving_peak_reserve_pct`, `peak_shaving_ups_reserve_pct`, `peak_shaving_all_day`, `peak_shaving_start_time`, `peak_shaving_end_time`, `peak_shaving_repeat_days`, `peak_shaving_min_peak_power_w`, …) |
+| **Facility ID consumption** | Consumption metering point ID (GSRN) from the balance-contract info, when Emaldo has one |
+| **Facility ID production** | Production metering point ID (GSRN) from the balance-contract info, when Emaldo has one |
 
 #### Power-flow validity attributes
 
-The **Realtime connection** sensor carries attributes describing the last power-flow frame, so
+The **Realtime connection** sensor's state is `connected`, `stale` (polls succeed but no fresh
+frame has arrived for 28 s; the power sensors keep their last values) or `reconnecting` (the
+transport failed). It also carries attributes describing the last power-flow frame, so
 that a reading of exactly 0 W can be told apart from a channel the backend did not populate:
 
 | Attribute | Meaning |
@@ -173,7 +349,101 @@ A channel listed in `power_flow_zero_channels` while its matching `power_flow_*_
 is `true` means the device has the sensor, but the backend did not fill that channel in the
 frame — the value is not a measurement.
 
-### Multi-unit (parallel) installations
+### Control Entities
+
+| Entity | Type | Description |
+|---|---|---|
+| **Third-party PV** | Switch | Enables/disables external PV routing in Emaldo |
+| **Sell Back to Grid** | Switch | Enables/disables selling surplus energy back to the grid (`set_virtualpowerplant` 0x05) |
+| **Sell Limit** | Switch | Activates the daily grid-export limit protection (`set_sellingprotection` 0x5E) |
+| **Sell Limit threshold** | Number | Daily export limit in kWh/day (1–300). Only effective when Sell Limit is ON |
+| **Manual selling** | Switch | Starts direct grid-export via E2E; ON = start, OFF = stop (E2E opcode 0x80). Needs **Sell Back to Grid** ON — see [FAQ](#does-manual-selling-need-sell-back-to-grid) |
+| **Manual selling target** | Number | Total kWh to sell before auto-stopping (1–100 kWh). Configure before enabling |
+| **Emergency charge** | Switch | Starts a force-charge session for the configured time window; turns itself off when the window end passes, and can be turned off to cancel early |
+| **Charge start** | Time | Emergency charge window start (`time.emaldo_battery_charge_start`). If unset when the switch is turned on, defaults to now |
+| **Charge stop** | Time | Emergency charge window end (`time.emaldo_battery_charge_stop`). If unset when the switch is turned on, defaults to start + 1 hour |
+| **AI Battery Range override** | Switch | When ON, AI is constrained to the Smart/Emergency reserve band |
+| **AI Smart reserve** | Number | Upper SoC marker for AI battery range |
+| **AI Emergency reserve** | Number | Lower SoC marker for AI battery range. A write that would put Smart below Emergency is refused (logged as `Refusing battery-range write`), so lower Emergency first and raise Smart first |
+| **Peak shaving** | Switch | Turns the app's Fixed Peak Reserve (peak shaving) on or off (E2E 0x57) — see [Peak Shaving](#peak-shaving-fixed-peak-reserve) |
+| **Peak reserve** | Number | Peak shaving reserve in % (0–100) |
+| **UPS reserve** | Number | The second reserve value stored with peak shaving, in % (0–100). Writing either number keeps the other unchanged |
+
+The **Third-party PV**, **Sell Back to Grid**, **Sell Limit**, **Manual selling** and **Peak shaving**
+switches verify their writes: the integration reads the setting back from the device and the
+switch only changes state once the device confirms it. **Emergency charge** has no read-back (see below).
+
+The markers behind **AI Smart reserve** and **AI Emergency reserve** are explained in
+[Battery range and markers](#battery-range-and-markers).
+
+#### Third-party PV behavior
+
+- **ON**: third-party PV is enabled and solar is used to charge the battery.
+- **OFF**: third-party PV is disabled and solar is exported to the grid.
+- Third-party PV must be ON for the battery to charge from an external inverter's solar at all.
+- The [Battery Optimizer](https://github.com/wertigpar/ha-battery-optimizer) can drive this switch slot-by-slot via its PV sell strategy (typically selling earlier solar, then re-enabling charge later so battery still reaches target SoC).
+
+#### Emergency charge
+
+Emergency charge forces the battery to charge from the grid during a specific time window — useful for pre-charging before a high-price period or ensuring a minimum SoC before an outage.
+
+**Workflow:**
+1. Set `Charge start` to the desired start time (or leave it blank to start immediately).
+2. Set `Charge stop` to the desired end time (or leave it blank to end 1 hour after start).
+3. Turn on the `Emergency charge` switch.
+
+The integration sends the start/end Unix timestamps directly to the battery. The official app restricts the inputs to full hours; this integration accepts any minute-level precision.
+
+To cancel an active session, turn the switch off.
+
+The switch follows the session it started: once the end time passes the battery stops charging and the switch turns itself off, the same way the Emaldo app shows it. The armed window is stored on disk, so a Home Assistant restart in the middle of a session keeps the switch on (a window that ended while Home Assistant was down is dropped). There is no read-back command for this session in the device protocol, so a session started or cancelled from the app is not reflected by the switch.
+
+**Automation example** — pre-charge every night at 02:00 until 05:00:
+
+```yaml
+automation:
+  - alias: "Nightly emergency charge"
+    trigger:
+      - platform: time
+        at: "01:55:00"
+    action:
+      - service: time.set_value
+        target:
+          entity_id: time.emaldo_battery_charge_start
+        data:
+          time: "02:00:00"
+      - service: time.set_value
+        target:
+          entity_id: time.emaldo_battery_charge_stop
+        data:
+          time: "05:00:00"
+      - service: switch.turn_on
+        target:
+          entity_id: switch.emaldo_battery_emergency_charge
+```
+
+### EV Charge Controls (Power Core models only)
+
+These entities are created only for **Power Core** models (e.g. `PC1-BAK15-HS10`, `PC3-*`). They are hidden for models without an integrated EV charger: `PS1-BAK10-HS10` (Power Store), `VB1-BAK5-HS10` (Power Pulse), `HP5001`, `PSE1` and `PSE2`.
+
+| Entity | Type | Description |
+|---|---|---|
+| **EV charge mode** | Select | Sets the EV charging strategy (see modes below) |
+| **EV fixed charge amount** | Number | Target kWh for *Instant Fixed* mode (from 1 kWh; the maximum is 100 kWh, or the car's full amount when the charger reports a higher one) |
+
+**EV charge mode options:**
+
+| Option | Description |
+|---|---|
+| `lowest_price` | Smart — charge during the cheapest grid hours |
+| `solar_only` | Smart — charge only from surplus solar PV |
+| `scheduled` | Smart — charge on a configured weekday/weekend hour schedule |
+| `instant_full` | Instant — charge at full power until the car is full |
+| `instant_fixed` | Instant — charge exactly the configured kWh amount then stop |
+
+The **EV fixed charge amount** only applies in `instant_fixed` mode, and setting it switches the charger to `instant_fixed`.
+
+## Multi-unit (parallel) installations
 
 Official app 3.0.0 introduced multi-unit ("parallel") installations, where several Power
 Stores are coordinated as a single system. The integration detects the parallel
@@ -233,162 +503,11 @@ can keep showing AI mode; the integration logs a warning on every such write. Cl
 schedule writes are not implemented yet —
 [issue #88](https://github.com/wertigpar/ha-emaldo/issues/88).
 
-### Schedule Sensors
-
-Updated on the configured polling schedule.
-
-| Sensor | Description |
-|---|---|
-| **Plan source** | Whether the current slot is `Internal` (AI schedule) or `Override` |
-| **Active mode** | The effective action of the current slot (e.g. `Charge`, `Discharge`, `Idle`, `charge-high (72%)`) |
-| **Schedule chart** | Numeric mode of current slot (1/0/−1) with full schedule data in attributes |
-
-### Real-time Balancing Sensor
-
-Read via E2E on every coordinator poll (best-effort — unavailable when E2E is unreachable).
-
-| Sensor | Description |
-|---|---|
-| **Balancing state** | Current grid frequency regulation state (`idle`, `pre_balancing`, `fcr_n`, `fcr_d_up`, `fcr_d_down`, `fcr_d_up_down`, `mfrr_up`, `mfrr_down`, `balancing_failed`) |
-
-### EV Charge Controls (Power Core models only)
-
-These entities are created only for **Power Core** models (e.g. `PC1-BAK15-HS10`, `PC3-*`). They are hidden for models without an integrated EV charger such as `PS1-BAK10-HS10`.
-
-| Entity | Type | Description |
-|---|---|---|
-| **EV charge mode** | Select | Sets the EV charging strategy (see modes below) |
-| **EV fixed charge amount** | Number | Target kWh for *Instant Fixed* mode (1–100 kWh) |
-
-**EV charge mode options:**
-
-| Option | Description |
-|---|---|
-| `lowest_price` | Smart — charge during the cheapest grid hours |
-| `solar_only` | Smart — charge only from surplus solar PV |
-| `scheduled` | Smart — charge on a configured weekday/weekend hour schedule |
-| `instant_full` | Instant — charge at full power until the car is full |
-| `instant_fixed` | Instant — charge exactly the configured kWh amount then stop |
-
-The **EV fixed charge amount** number is only effective when mode is `instant_fixed`.
-
-#### Balancing State Values
-
-| Value | Meaning |
-|---|---|
-| `idle` | Battery is not participating in any grid balancing service |
-| `pre_balancing` | Battery is on hold, balancing is imminent |
-| `fcr_n` | Actively providing FCR-N (Normal Frequency Containment Reserve) |
-| `fcr_d_up` | Actively providing FCR-D Up (Disturbance reserve, upward regulation) |
-| `fcr_d_down` | Actively providing FCR-D Down (Disturbance reserve, downward regulation) |
-| `fcr_d_up_down` | Actively providing FCR-D Up+Down (bidirectional disturbance reserve) |
-| `mfrr_up` | Providing mFRR Up (manual Frequency Restoration Reserve, upward) |
-| `mfrr_down` | Providing mFRR Down (manual Frequency Restoration Reserve, downward) |
-| `balancing_failed` | The balancing session ended with an error reported by the Emaldo server |
-
-The sensor uses `device_class: enum`. It is best-effort — if the E2E connection fails it returns `unknown` until the next successful poll.
-
-### Control Entities
-
-| Entity | Type | Description |
-|---|---|---|
-| **Third-party PV** | Switch | Enables/disables external PV routing in Emaldo |
-| **Sell Back to Grid** | Switch | Enables/disables selling surplus energy back to the grid (`set_virtualpowerplant` 0x05) |
-| **Sell Limit** | Switch | Activates the daily grid-export limit protection (`set_sellingprotection` 0x5E) |
-| **Sell Limit threshold** | Number | Daily export limit in kWh/day (1–300). Only effective when Sell Limit is ON |
-| **Manual selling** | Switch | Starts direct grid-export via E2E; ON = start, OFF = stop (E2E opcode 0x80) |
-| **Manual selling target** | Number | Total kWh to sell before auto-stopping (1–100 kWh). Configure before enabling |
-| **Emergency charge** | Switch | Starts a force-charge session for the configured time window; turns itself off when the window end passes, and can be turned off to cancel early |
-| **Emergency charge start** | Time | Window start time. If unset when the switch is turned on, defaults to now |
-| **Emergency charge end** | Time | Window end time. If unset when the switch is turned on, defaults to start + 1 hour |
-| **AI Battery Range override** | Switch | When ON, AI is constrained to the Smart/Emergency reserve band |
-| **AI Smart reserve** | Number | Upper SoC marker for AI battery range |
-| **AI Emergency reserve** | Number | Lower SoC marker for AI battery range |
-
-#### Third-party PV behavior
-
-- **ON**: third-party PV is enabled and solar is used to charge the battery.
-- **OFF**: third-party PV is disabled and solar is exported to the grid.
-- The [Battery Optimizer](../battery_optimizer/README.md) can drive this switch slot-by-slot via its PV sell strategy (typically selling earlier solar, then re-enabling charge later so battery still reaches target SoC).
-
-#### Emergency charge
-
-Emergency charge forces the battery to charge from the grid during a specific time window — useful for pre-charging before a high-price period or ensuring a minimum SoC before an outage.
-
-**Workflow:**
-1. Set `Emergency charge start` to the desired start time (or leave it blank to start immediately).
-2. Set `Emergency charge end` to the desired end time (or leave it blank to end 1 hour after start).
-3. Turn on the `Emergency charge` switch.
-
-The integration sends the start/end Unix timestamps directly to the battery. The official app restricts the inputs to full hours; this integration accepts any minute-level precision.
-
-To cancel an active session, turn the switch off.
-
-The switch follows the session it started: once the end time passes the battery stops charging and the switch turns itself off, the same way the Emaldo app shows it. The armed window is stored on disk, so a Home Assistant restart in the middle of a session keeps the switch on (a window that ended while Home Assistant was down is dropped). There is no read-back command for this session in the device protocol, so a session started or cancelled from the app is not reflected by the switch.
-
-**Automation example** — pre-charge every night at 02:00 until 05:00:
-
-```yaml
-automation:
-  - alias: "Nightly emergency charge"
-    trigger:
-      - platform: time
-        at: "01:55:00"
-    action:
-      - service: time.set_value
-        target:
-          entity_id: time.emaldo_battery_charge_start
-        data:
-          time: "02:00:00"
-      - service: time.set_value
-        target:
-          entity_id: time.emaldo_battery_charge_stop
-        data:
-          time: "05:00:00"
-      - service: switch.turn_on
-        target:
-          entity_id: switch.emaldo_battery_emergency_charge
-```
-
-### Schedule Chart Attributes
-
-The **Schedule chart** sensor exposes the full schedule as extra state attributes for dashboard visualization:
-
-```json
-{
-  "start_date": "2026-03-19",
-  "schedule": [
-    {
-      "t": "2026-03-19T00:00:00+02:00",
-      "mode": 0,
-      "state": "Idle",
-      "price": 1.23,
-      "solar": 0,
-      "source": "internal"
-    },
-    {
-      "t": "2026-03-19T01:00:00+02:00",
-      "mode": 1,
-      "state": "Charge",
-      "price": 2.45,
-      "solar": 0,
-      "source": "override"
-    },
-    ...
-  ],
-  "slot_count": 192,
-  "gap_minutes": 15
-}
-```
-
-- `schedule[].t`: ISO 8601 timestamp with timezone
-- `schedule[].mode`: `1` = charge, `−1` = discharge, `0` = idle
-- `schedule[].state`: `"Charge"`, `"Discharge"`, or `"Idle"` — human-readable label for timeline charts
-- `schedule[].price`: Market price in cents/kWh
-- `schedule[].solar`: Solar forecast value (W), `0` when no solar
-- `schedule[].source`: `"override"` = set by user/optimizer, `"internal"` = battery AI schedule
-
 ## Services
+
+Every service also takes an optional `device_id` — the Emaldo device ID, not the Home Assistant
+device ID — to target one battery when the entry manages several; without it the service uses the
+primary device. Marker parameters (`high_marker`, `low_marker`) accept 1–100.
 
 ### `emaldo.set_slot_range`
 
@@ -413,7 +532,7 @@ data:
 
 ### `emaldo.apply_bulk_schedule`
 
-Push a full 96-slot override array. Used by the [Battery Optimizer](../battery_optimizer/) integration or external optimizers.
+Push a full 96-slot override array. Used by the [Battery Optimizer](https://github.com/wertigpar/ha-battery-optimizer) integration or external optimizers.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -422,11 +541,10 @@ Push a full 96-slot override array. Used by the [Battery Optimizer](../battery_o
 | `low_marker` | int | no | Low battery threshold %. Omit to reuse the device's current marker. |
 | `battery_range_override` | boolean | no | true = constrain the AI to the marker band; false (default) leaves Battery Range in AI mode, where the markers are stored but not applied |
 
-```yaml
-service: emaldo.apply_bulk_schedule
-data:
-  slots: [128, 128, 128, 128, 20, 20, 20, 20, 72, 72, 72, 72, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 184, 184, 184, 184, 184, 184, 184, 184, 128, 128, 128, 128, 0, 0, 0, 0, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128]
-```
+Slot 0 is 00:00–00:15 local time and slot 95 is 23:45–24:00; the values are explained in
+[Slot Encoding](#slot-encoding). The example charges to 20 % at 01:00–02:00 and to 72 % at
+02:00–03:00, discharges down to 72 % at 17:00–19:00 and idles at 20:00–21:00; every other slot
+follows the AI.
 
 Optimizers should always send the markers and the flag together:
 
@@ -437,83 +555,6 @@ data:
   high_marker: 55
   low_marker: 15
   battery_range_override: true
-```
-
-### Battery range and markers
-
-Two independent things travel in every override write, and confusing them is the
-most common reason a marker appears to do nothing:
-
-| What | Governed by | Effect |
-|---|---|---|
-| Per-slot actions | `action` / `slots` | Which 15-minute slots charge, discharge or idle |
-| Battery range band | `high_marker` + `low_marker` + `battery_range_override` | The SoC window the AI is allowed to work within |
-
-**The band only applies when override mode is on.** `battery_range_override` is
-byte 2 of the override payload. With it `false` — the default — the markers are
-stored but the battery stays in **AI mode** and keeps choosing its own range, so
-a read-back returns the AI's values instead of the ones you sent. The same flag
-is exposed as a switch:
-
-```yaml
-service: switch.turn_on
-target:
-  entity_id: switch.power_store_ai_battery_range_override
-```
-
-**Omitted markers are echoed back, not defaulted.** If you leave `high_marker` or
-`low_marker` out of a call, the integration re-writes the device's current
-markers instead of guessing. This is deliberate — it stops an unrelated override
-write from silently resetting your battery range. Pass them explicitly whenever
-the value matters.
-
-**Read back after refreshing.** The coordinator's override snapshot only updates
-on the schedule poll (default 10 minutes) or on an explicit
-`emaldo.refresh_schedule`. Reading immediately after a write shows the previous
-pair.
-
-#### Examples
-
-```yaml
-# Full control: slots + explicit markers + override mode on
-service: emaldo.set_slot_range
-data:
-  start_time: "01:00"
-  end_time: "05:00"
-  action: charge-low
-  high_marker: 55
-  low_marker: 15
-  battery_range_override: true
-```
-
-```yaml
-# Setting the reserve band itself - preferred over raw markers for reserves
-service: emaldo.set_battery_range
-data:
-  smart_pct: 55
-  emergency_pct: 15
-  enable: true
-```
-
-```yaml
-# Verify a write: force a refresh, then read number.power_store_ai_smart_reserve
-service: emaldo.refresh_schedule
-```
-
-For `emaldo.apply_bulk_schedule` — which optimizers use — pass the markers and the
-flag in the same call, exactly as the first example does.
-
-The most common cause of "my markers are ignored" is the flag being left out:
-
-```yaml
-service: emaldo.set_slot_range
-data:
-  start_time: "01:00"
-  end_time: "05:05"
-  action: charge-low
-  high_marker: 55
-  low_marker: 15
-  # battery_range_override omitted -> AI keeps choosing the range
 ```
 
 ### `emaldo.reset_to_internal`
@@ -558,7 +599,7 @@ Switches EV charging mode to `scheduled` and writes weekday/weekend allowed-hour
 |---|---|---|---|
 | `weekdays` | list[int] | no | Allowed charging hours (0–23) for weekdays |
 | `weekend` | list[int] | no | Allowed charging hours (0–23) for weekend days |
-| `sync` | boolean | no | Mirror app "Sync" toggle to propagate schedule to other devices |
+| `sync` | boolean | no | Mirror app "Sync" toggle to propagate schedule to other devices (default: false) |
 
 ```yaml
 service: emaldo.set_ev_schedule
@@ -584,13 +625,13 @@ data:
 
 ### `emaldo.set_battery_range`
 
-Writes AI Battery Range (Smart/Emergency reserves) and optionally enables override mode.
+Writes AI Battery Range (Smart/Emergency reserves) and optionally enables override mode. The existing per-slot overrides are sent back unchanged, so a range write does not wipe a slot plan.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `smart_pct` | int | yes | Upper SoC threshold (0–100) |
 | `emergency_pct` | int | yes | Lower SoC threshold (0–100, must be `<= smart_pct`) |
-| `enable` | boolean | no | `true` = constrain AI to band, `false` = persist markers but let AI choose mode |
+| `enable` | boolean | no | `true` (default) = constrain AI to band, `false` = persist markers but let AI choose mode |
 
 ```yaml
 service: emaldo.set_battery_range
@@ -649,6 +690,83 @@ data:
   sync: false
 ```
 
+## Battery range and markers
+
+Two independent things travel in every override write, and confusing them is the
+most common reason a marker appears to do nothing:
+
+| What | Governed by | Effect |
+|---|---|---|
+| Per-slot actions | `action` / `slots` | Which 15-minute slots charge, discharge or idle |
+| Battery range band | `high_marker` + `low_marker` + `battery_range_override` | The SoC window the AI is allowed to work within |
+
+**The band only applies when override mode is on.** `battery_range_override` is
+byte 2 of the override payload. With it `false` — the default — the markers are
+stored but the battery stays in **AI mode** and keeps choosing its own range, so
+a read-back returns the AI's values instead of the ones you sent. The same flag
+is exposed as a switch:
+
+```yaml
+service: switch.turn_on
+target:
+  entity_id: switch.emaldo_battery_ai_battery_range_override
+```
+
+**Omitted markers are echoed back, not defaulted.** If you leave `high_marker` or
+`low_marker` out of a call, the integration re-writes the device's current
+markers instead of guessing. This is deliberate — it stops an unrelated override
+write from silently resetting your battery range. Pass them explicitly whenever
+the value matters.
+
+**Read back after refreshing.** The coordinator's override snapshot only updates
+on the schedule poll (default 10 minutes) or on an explicit
+`emaldo.refresh_schedule`. Reading immediately after a write shows the previous
+pair.
+
+### Examples
+
+```yaml
+# Full control: slots + explicit markers + override mode on
+service: emaldo.set_slot_range
+data:
+  start_time: "01:00"
+  end_time: "05:00"
+  action: charge-low
+  high_marker: 55
+  low_marker: 15
+  battery_range_override: true
+```
+
+```yaml
+# Setting the reserve band itself - preferred over raw markers for reserves
+service: emaldo.set_battery_range
+data:
+  smart_pct: 55
+  emergency_pct: 15
+  enable: true
+```
+
+```yaml
+# Verify a write: force a refresh, then read number.emaldo_battery_ai_smart_reserve
+service: emaldo.refresh_schedule
+```
+
+For `emaldo.apply_bulk_schedule` — which optimizers use — pass the markers and the
+flag in the same call, exactly as the first example does.
+
+The most common cause of "my markers are ignored" is the flag being left out:
+
+```yaml
+service: emaldo.set_slot_range
+data:
+  start_time: "01:00"
+  end_time: "05:05"
+  action: charge-low
+  high_marker: 55
+  low_marker: 15
+  # battery_range_override omitted -> AI keeps choosing the range
+```
+
 ## Slot Encoding
 
 The Emaldo battery uses single-byte override values per 15-minute slot:
@@ -683,6 +801,10 @@ current markers rather than defaulting to 72/20 — see
 |---|---|---|
 | `emaldo_next_day_schedule_ready` | `{"entry_id": "..."}` | Fired when the next-day schedule is fully available (more than 96 slots fetched in one poll) |
 
+The event fires once per day, on the first poll that returns tomorrow's slots. That happens after
+the next day's prices are published (for Nord Pool areas around 13:00 CET), so until then the
+schedule ends at midnight.
+
 Use this to trigger automations when the next-day schedule becomes available:
 
 ```yaml
@@ -698,223 +820,103 @@ automation:
           force: true
 ```
 
+## Emaldo app settings that affect the integration
+
+Some settings in the Emaldo app work *underneath* anything Home Assistant writes. Check them
+before you trust a schedule, especially if an optimizer drives the battery.
+
+### Energy Settings
+
+![Energy Settings in the Emaldo app](images/app-energy-settings.png)
+
+| App setting | Entity | Notes |
+|---|---|---|
+| **Third-Party PV** | **Third-party PV** switch | Must be ON for the battery to charge from an external inverter's solar. The app requires a working smart meter for it |
+| **Sell Back to Grid** | **Sell Back to Grid** switch | Allows the battery to export. Required for **Manual selling**. It does not stop an external PV inverter from exporting its own surplus |
+| **Sell Limit** | **Sell Limit** switch + **Sell Limit threshold** | Daily export cap in kWh |
+| **Sell Energy Manually** | **Manual selling** switch + **Manual selling target** | Sells a set amount of stored energy to the grid |
+
+### Peak Shaving (Fixed Peak Reserve)
+
+In the app: home screen → **Realtime Power** card → icon in the top right corner → **Peak Shaving**
+→ **Fixed Peak Reserve**. The app treats a reserve of 10 % or less as off.
+
+This is a reserve of its own, separate from **AI Smart reserve** and **AI Emergency reserve**, and an
+override plan does not switch it off. When the state of charge falls to the reserve, the battery
+charges back up from the grid in short, hard bursts (several kW for a minute or two) whatever the
+price. If you do not pay a power (peak) tariff, keep it off; otherwise the reserve is a floor
+under every schedule. In Home Assistant it is the **Peak shaving** switch with the **Peak reserve**
+and **UPS reserve** numbers, and the **Peak shaving status** sensor shows the current setting.
+
+### Battery mode and reserves
+
+- **The app's AI mode re-applies its own battery range.** The AI Smart and Emergency reserves can
+  jump back to the app's values on a fixed cadence (every 6 hours in one installation) without any
+  write from Home Assistant ([#72](https://github.com/wertigpar/ha-emaldo/issues/72)). Switching the
+  app to a manual schedule did not stop it there. If you need fixed reserves, write them back from an
+  automation when they drift.
+- **Plan source stays `Override` in both app modes.** The override slots written from Home Assistant
+  were executed whether the app showed AI mode or Manual schedule. The app's mode is not exposed
+  as an entity.
+- **Total load** in the app is the per-phase load limit of the installation. It also caps how hard
+  the battery can charge from the grid, and it is not exposed in Home Assistant.
+
+
 ## Dashboard Examples
 
-### ApexCharts — Battery Schedule Timeline
+Example cards live in [DASHBOARDS.md](DASHBOARDS.md):
 
-Requires [apexcharts-card](https://github.com/RomRider/apexcharts-card) from HACS.
+| Example | Needs |
+|---|---|
+| [Battery Schedule Timeline](DASHBOARDS.md#apexcharts--battery-schedule-timeline) — charge/discharge/idle and internal vs override per slot, today and tomorrow | apexcharts-card |
+| [Solar Forecast + Price](DASHBOARDS.md#apexcharts--solar-forecast--price) — the schedule's solar forecast and price on one chart | apexcharts-card |
+| [Sensor Cards — Real-time Power](DASHBOARDS.md#sensor-cards--real-time-power) — SoC, battery, grid and load power in a row | built-in cards |
 
-Two stacked charts simulating a grouped timeline — **Battery State** shows Charge/Discharge/Idle, **Source** shows Internal vs User Override:
+![Battery schedule timeline](images/schedule-timeline.png)
 
-```yaml
-type: vertical-stack
-cards:
-  - type: custom:apexcharts-card
-    header:
-      title: Battery State
-      show: true
-      show_states: false
-    graph_span: 48h
-    span:
-      start: day
-    now:
-      show: true
-      label: Now
-      color: red
-    apex_config:
-      chart:
-        height: 150px
-        stacked: true
-      plotOptions:
-        bar:
-          columnWidth: 100%
-      legend:
-        show: true
-      yaxis:
-        - show: false
-          min: 0
-          max: 1.1
-    series:
-      - entity: sensor.emaldo_battery_schedule_chart
-        name: Charge
-        type: column
-        color: '#2ecc71'
-        opacity: 0.9
-        show:
-          in_header: false
-          legend_value: false
-        data_generator: |
-          const schedule = entity.attributes.schedule || [];
-          return schedule.map(s => [
-            new Date(s.t).getTime(),
-            s.state === 'Charge' ? 1 : null
-          ]);
-      - entity: sensor.emaldo_battery_schedule_chart
-        name: Discharge
-        type: column
-        color: '#e74c3c'
-        opacity: 0.9
-        show:
-          in_header: false
-          legend_value: false
-        data_generator: |
-          const schedule = entity.attributes.schedule || [];
-          return schedule.map(s => [
-            new Date(s.t).getTime(),
-            s.state === 'Discharge' ? 1 : null
-          ]);
-      - entity: sensor.emaldo_battery_schedule_chart
-        name: Idle
-        type: column
-        color: '#95a5a6'
-        opacity: 0.5
-        show:
-          in_header: false
-          legend_value: false
-        data_generator: |
-          const schedule = entity.attributes.schedule || [];
-          return schedule.map(s => [
-            new Date(s.t).getTime(),
-            s.state === 'Idle' ? 1 : null
-          ]);
-  - type: custom:apexcharts-card
-    header:
-      title: Source
-      show: true
-      show_states: false
-    graph_span: 48h
-    span:
-      start: day
-    now:
-      show: true
-      label: Now
-      color: red
-    apex_config:
-      chart:
-        height: 150px
-        stacked: true
-      plotOptions:
-        bar:
-          columnWidth: 100%
-      legend:
-        show: true
-      yaxis:
-        - show: false
-          min: 0
-          max: 1.1
-    series:
-      - entity: sensor.emaldo_battery_schedule_chart
-        name: Internal
-        type: column
-        color: '#95a5a6'
-        opacity: 0.5
-        show:
-          in_header: false
-          legend_value: false
-        data_generator: |
-          const schedule = entity.attributes.schedule || [];
-          return schedule.map(s => [
-            new Date(s.t).getTime(),
-            s.source === 'internal' ? 1 : null
-          ]);
-      - entity: sensor.emaldo_battery_schedule_chart
-        name: User Override
-        type: column
-        color: '#3498db'
-        opacity: 0.9
-        show:
-          in_header: false
-          legend_value: false
-        data_generator: |
-          const schedule = entity.attributes.schedule || [];
-          return schedule.map(s => [
-            new Date(s.t).getTime(),
-            s.source === 'override' ? 1 : null
-          ]);
-```
+## FAQ
 
-### ApexCharts — Solar Forecast + Price
+### Why are my entity IDs not `sensor.emaldo_battery_*`?
 
-Solar forecast and electricity price on a single chart:
+Entity IDs are built from the device name Emaldo reports, so a Power Store usually gives
+`sensor.power_store_*`. The examples in this README use `emaldo_battery`, the fallback name;
+replace the prefix with your own.
 
-```yaml
-type: custom:apexcharts-card
-header:
-  title: Emaldo Solar & Price Tables
-  show: true
-  show_states: false
-graph_span: 48h
-span:
-  start: day
-now:
-  show: true
-  label: Now
-  color: red
-apex_config:
-  chart:
-    height: 300px
-  legend:
-    show: true
-  yaxis:
-    - id: solar
-      decimalsInFloat: 0
-      title:
-        text: Solar (W)
-    - id: price
-      opposite: true
-      decimalsInFloat: 1
-      title:
-        text: c/kWh
-series:
-  - entity: sensor.emaldo_battery_schedule_chart
-    name: Solar Forecast
-    type: area
-    yaxis_id: solar
-    stroke_width: 1
-    opacity: 0.3
-    color: orange
-    show:
-      in_header: false
-      legend_value: false
-    data_generator: |
-      const schedule = entity.attributes.schedule || [];
-      return schedule.map(s => [new Date(s.t).getTime(), s.solar * 10]);
-  - entity: sensor.emaldo_battery_schedule_chart
-    name: Price
-    type: line
-    yaxis_id: price
-    stroke_width: 2
-    color: '#3498db'
-    show:
-      in_header: false
-      legend_value: false
-    data_generator: |
-      const schedule = entity.attributes.schedule || [];
-      return schedule.map(s => [new Date(s.t).getTime(), s.price]);
-```
+### Can the app and Home Assistant use the same Emaldo account?
 
-### Mini Graph — Real-time Power
+No. Only one login per account stays active, so they keep signing each other out. Use a second
+account for Home Assistant — see [Troubleshooting](#the-official-emaldo-app-keeps-asking-me-to-sign-in-again).
 
-```yaml
-type: horizontal-stack
-cards:
-  - type: sensor
-    entity: sensor.emaldo_battery_battery_soc
-    name: Battery
-    icon: mdi:battery
-  - type: sensor
-    entity: sensor.emaldo_battery_battery_power
-    name: Battery Power
-    icon: mdi:battery-charging
-  - type: sensor
-    entity: sensor.emaldo_battery_grid_power
-    name: Grid
-    icon: mdi:transmission-tower
-  - type: sensor
-    entity: sensor.emaldo_battery_dual_power
-    name: Load
-    icon: mdi:home-lightning-bolt
-```
+### Does Manual selling need Sell Back to Grid?
+
+Yes. With **Sell Back to Grid** off, turning **Manual selling** on is not accepted: the switch reads
+back *off* and nothing is exported. With it on, the battery starts exporting within seconds at the
+inverter's full power (not at a rate you choose), and the device turns **Manual selling** off by
+itself once the target is reached. The target is whole kWh.
+
+### Why does the battery pulse every couple of minutes when it is full?
+
+At 99–100 % state of charge with solar surplus, the battery repeatedly tries to top up: the cells
+reach their limit, charging stops, and about two minutes later it starts again. Emaldo has confirmed
+this behaviour; there is no setting for it in the app. Turning **Third-party PV** off while the
+battery is full stops it (turn it back on before the battery needs solar again).
+[Battery Optimizer](https://github.com/wertigpar/ha-battery-optimizer) can do this automatically.
+
+### Why does the battery charge from the grid at a fixed state of charge?
+
+Check **Peak Shaving** in the app — see [Peak Shaving (Fixed Peak Reserve)](#peak-shaving-fixed-peak-reserve).
+
+### Why does the schedule chart stop at midnight?
+
+Tomorrow's schedule only arrives once the next day's prices are published. Until then
+`slot_count` is 96; afterwards it is 192 and `emaldo_next_day_schedule_ready` fires.
+
+### Is the AI Smart reserve a floor for my overrides?
+
+Not reliably. With the plan source on `Override`, the battery has been seen to discharge below
+the AI Smart reserve; what stopped it was each slot's own target. Use the slot values (see
+[Slot Encoding](#slot-encoding)) to set where a discharge stops.
+
 
 ## Troubleshooting
 
@@ -953,7 +955,7 @@ side setting that lets two logins on one account coexist.
 
 Work through these in order:
 
-1. **Is override mode on?** `switch.power_store_ai_battery_range_override` must be
+1. **Is override mode on?** `switch.emaldo_battery_ai_battery_range_override` must be
    `on`, otherwise the markers are stored but the AI keeps choosing the range.
 2. **Were the markers actually passed?** Omitted `high_marker` / `low_marker` are
    echoed from the device, not defaulted to 72/20.
@@ -962,7 +964,10 @@ Work through these in order:
 4. **What does the Emaldo app itself show?** The app's AI mode re-applies its own
    range on a daily schedule and will overwrite markers written from Home
    Assistant. If the app displays the same pair, the app is winning — that is
-   expected, not a failed write.
+   expected, not a failed write. See [Battery mode and reserves](#battery-mode-and-reserves).
+5. **Is Smart below Emergency?** A slider write that would leave **AI Smart reserve**
+   below **AI Emergency reserve** is refused and logged as `Refusing battery-range
+   write`. Lower Emergency before Smart, and raise Smart before Emergency.
 
 ### Power sensor reads 0 W
 
@@ -987,19 +992,24 @@ emaldo/
 ├── __init__.py              # Entry setup, platform forwarding, options listener
 ├── config_flow.py           # Config + options + reconfigure flow
 ├── const.py                 # Integration constants and defaults
-├── coordinator.py           # Power/battery data coordinator (60s polling)
+├── coordinator.py           # REST coordinator (60s polling) + realtime E2E coordinator (5s)
 ├── manifest.json            # Integration manifest (version, requirements, dependencies)
-├── number.py                # EV fixed charge amount + AI Battery Range number entities
+├── number.py                # EV fixed charge, AI Battery Range, Sell Limit, Manual selling, Peak/UPS reserve
+├── parallel_guard.py        # Multi-unit (parallel) detection and schedule-write guards
 ├── realtime_sanity.py       # Sanity checks for realtime E2E power-flow readings
 ├── schedule_coordinator.py  # Schedule + override coordinator (custom time triggers, E2E retry)
-├── select.py                # Control priority + EV charge mode select entities
-├── sensor.py                # Realtime + daily energy sensors, schedule sensors, balancing, diagnostics
-├── services.py              # Override, EV schedule, solar backfill, AI Battery Range services
+├── select.py                # EV charge mode select entity
+├── sensor.py                # Realtime + daily energy, modules, accessories, schedule, balancing, diagnostics
+├── services.py              # Override, scheduled mode, EV schedule, solar backfill, AI Battery Range services
 ├── services.yaml            # Service UI descriptions
 ├── shared_client.py         # Reference-counted REST client shared across config entries
+├── storm_state.py           # Per-home reconnect-storm state kept across session rebuilds
 ├── strings.json             # Translation strings
-├── switch.py                # Third-party PV, AI Battery Range override, and Emergency charge switches
-├── time.py                  # Emergency charge start/end time entities
+├── switch.py                # Third-party PV, Sell Back to Grid, Sell Limit, Manual selling, Peak shaving,
+│                            # Emergency charge and AI Battery Range override switches
+├── time.py                  # Emergency charge start/stop time entities
+├── uid_base.py              # Unique-ID scheme selection (home- or device-scoped)
+├── version_notice.py        # Vendor app-version notice (advisory, never blocks setup)
 ├── brand/                   # Integration branding icons (logo, icon.png)
 ├── translations/            # Locale strings
 │   ├── da.json
@@ -1015,3 +1025,6 @@ emaldo/
     ├── e2e.py                # E2E encrypted UDP communication
     └── exceptions.py         # EmaldoError, EmaldoAuthError, etc.
 ```
+
+More detail: [docs/architecture.md](docs/architecture.md) (accounts, sessions, coordinators) and
+[docs/PROTOCOL.md](docs/PROTOCOL.md) (the E2E protocol and REST endpoints).
