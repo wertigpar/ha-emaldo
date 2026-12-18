@@ -176,8 +176,8 @@ set_ev_schedule:
 backfill_solar:
   name: Backfill solar energy history
   description: >
-    Fetches up to 30 days of historical solar production data from the
-    Emaldo API and imports it as long-term statistics in Home Assistant.
+    Fetches historical solar production data (30 days by default, up to
+    90) from the Emaldo API and imports it as long-term statistics in Home Assistant.
     The backfilled data appears in the Energy Dashboard under
     "emaldo:solar_energy_backfill". Run once after initial setup.
   fields:
