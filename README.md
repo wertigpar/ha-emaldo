@@ -1,3 +1,5 @@
+![Emaldo Battery](assets/banner.png)
+
 # Emaldo Battery — Home Assistant Custom Integration
 
 [![GitHub Release](https://img.shields.io/github/release/wertigpar/ha-emaldo.svg?style=flat-square)](https://github.com/wertigpar/ha-emaldo/releases)
