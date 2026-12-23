@@ -145,6 +145,18 @@ One set of sensors per physical battery module, registered dynamically on the fi
 | **Battery Module N Serial** | — | Module serial number (diagnostic) |
 | **Battery Module N Position** | — | Physical slot position (diagnostic) |
 
+### Grid Rewards Sensors
+
+The balancing income shown on the app's Grid Rewards page. One set per home, read from
+the FCR revenue summary at most once an hour; the last values are kept across restarts
+and failed fetches. Amounts are in the currency the backend reports (e.g. SEK).
+
+| Sensor | Description |
+|---|---|
+| **Grid Rewards total** | Total income paid so far — the app's *Total Income*. A running total (`state_class: total`, no daily reset), so it works in long-term statistics. Attributes: `today_estimate`, `model_type`, `fetched_at` |
+| **Grid Rewards this month** | Estimate for the current month, until the month is settled |
+| **Grid Rewards last month** | Estimate for the previous month, until it is paid and included in the total |
+
 ### Diagnostic Sensors
 
 | Sensor | Description |

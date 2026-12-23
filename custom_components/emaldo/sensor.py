@@ -353,6 +353,30 @@ def _facility_production(data: dict[str, Any]) -> str | None:
     return value or None
 
 
+def _grid_rewards_value(key: str) -> Callable[[dict[str, Any]], float | None]:
+    """Value function for one Grid Rewards amount (major currency units)."""
+
+    def value(data: dict[str, Any]) -> float | None:
+        return (data.get("grid_rewards") or {}).get(key)
+
+    return value
+
+
+def _grid_rewards_currency(data: dict[str, Any]) -> str | None:
+    """Currency of the Grid Rewards amounts, as reported by the backend."""
+    return (data.get("grid_rewards") or {}).get("currency")
+
+
+def _grid_rewards_attrs(data: dict[str, Any]) -> dict[str, Any]:
+    """Attributes of the Grid Rewards total: today's estimate and the source."""
+    rewards = data.get("grid_rewards") or {}
+    return {
+        "today_estimate": rewards.get("today"),
+        "model_type": rewards.get("model_type"),
+        "fetched_at": rewards.get("fetched_at"),
+    }
+
+
 def _water_sensor_state(data: dict[str, Any], cabinet_index: int = 0) -> str | None:
     """Cabinet water sensor state ('dry'/'wet', or None when unread).
 
@@ -402,6 +426,12 @@ class EmaldoSensorEntityDescription(SensorEntityDescription):
 
     value_fn: Callable[[dict[str, Any]], Any]
     attrs_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    # Unit read from the data (e.g. the currency of a monetary sensor);
+    # overrides native_unit_of_measurement when set.
+    unit_fn: Callable[[dict[str, Any]], str | None] | None = None
+    # A running total that never resets (state_class TOTAL without the
+    # daily last_reset the energy totals use).
+    lifetime_total: bool = False
 
 
 # Sensors that read from the slow REST coordinator (battery + energy totals)
@@ -489,6 +519,42 @@ REST_SENSOR_DESCRIPTIONS: tuple[EmaldoSensorEntityDescription, ...] = (
         icon="mdi:solar-power",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=_facility_production,
+    ),
+)
+
+# Grid Rewards (balancing income) — home-level amounts from the FCR revenue
+# summary, the same figures as the app's Grid Rewards page. Created once per
+# home (on the first device), refreshed at most once an hour.
+GRID_REWARDS_DESCRIPTIONS: tuple[EmaldoSensorEntityDescription, ...] = (
+    EmaldoSensorEntityDescription(
+        key="grid_rewards_total",
+        translation_key="grid_rewards_total",
+        icon="mdi:cash-plus",
+        device_class=SensorDeviceClass.MONETARY,
+        state_class=SensorStateClass.TOTAL,
+        suggested_display_precision=2,
+        value_fn=_grid_rewards_value("total"),
+        unit_fn=_grid_rewards_currency,
+        attrs_fn=_grid_rewards_attrs,
+        lifetime_total=True,
+    ),
+    EmaldoSensorEntityDescription(
+        key="grid_rewards_this_month",
+        translation_key="grid_rewards_this_month",
+        icon="mdi:cash-clock",
+        device_class=SensorDeviceClass.MONETARY,
+        suggested_display_precision=2,
+        value_fn=_grid_rewards_value("this_month"),
+        unit_fn=_grid_rewards_currency,
+    ),
+    EmaldoSensorEntityDescription(
+        key="grid_rewards_last_month",
+        translation_key="grid_rewards_last_month",
+        icon="mdi:cash-clock",
+        device_class=SensorDeviceClass.MONETARY,
+        suggested_display_precision=2,
+        value_fn=_grid_rewards_value("last_month"),
+        unit_fn=_grid_rewards_currency,
     ),
 )
 
@@ -661,7 +727,7 @@ async def async_setup_entry(
     # multi-unit ("parallel") signal, independent of what the backend reports.
     _unit_count = len(data.get("devices") or [data])
 
-    for item in data.get("devices") or [data]:
+    for index, item in enumerate(data.get("devices") or [data]):
         coordinator: EmaldoCoordinator = item["power"]
         realtime_coordinator: EmaldoRealtimeCoordinator = item["realtime"]
         schedule_coordinator: EmaldoScheduleCoordinator = item["schedule"]
@@ -670,6 +736,12 @@ async def async_setup_entry(
             EmaldoSensor(coordinator, description)
             for description in REST_SENSOR_DESCRIPTIONS
         )
+        # Grid Rewards are per home: one set, on the first device.
+        if index == 0:
+            entities.extend(
+                EmaldoSensor(coordinator, description)
+                for description in GRID_REWARDS_DESCRIPTIONS
+            )
 
         # Real-time power sensors come from the E2E coordinator
         entities.extend(
@@ -822,6 +894,7 @@ class _RealtimeRestoreSensor(RestoreSensor):
     """
 
     _restored_native_value: Any = None
+    _restored_unit: str | None = None
 
     async def async_added_to_hass(self) -> None:
         """Load the last persisted native value for the cold-start fallback."""
@@ -829,6 +902,8 @@ class _RealtimeRestoreSensor(RestoreSensor):
         last = await self.async_get_last_sensor_data()
         if last is not None and last.native_value is not None:
             self._restored_native_value = last.native_value
+        if last is not None:
+            self._restored_unit = last.native_unit_of_measurement
 
     def _cold_start_value(self) -> Any:
         """Return the restored reading before the first E2E read completes."""
@@ -895,7 +970,10 @@ class EmaldoSensor(_RealtimeRestoreSensor, CoordinatorEntity[EmaldoCoordinator])
         )
         if (
             (coordinator_is_slow or coordinator_is_realtime_enum)
-            and self.entity_description.state_class != SensorStateClass.TOTAL
+            and (
+                self.entity_description.state_class != SensorStateClass.TOTAL
+                or self.entity_description.lifetime_total
+            )
             and self.coordinator.last_update_success
             and self._last_valid_native_value is not None
         ):
@@ -905,9 +983,22 @@ class EmaldoSensor(_RealtimeRestoreSensor, CoordinatorEntity[EmaldoCoordinator])
     @property
     def last_reset(self) -> datetime | None:
         """Return midnight (local) for daily-total sensors; None for others."""
-        if self.entity_description.state_class == SensorStateClass.TOTAL:
+        if (
+            self.entity_description.state_class == SensorStateClass.TOTAL
+            and not self.entity_description.lifetime_total
+        ):
             return dt_util.start_of_local_day()
         return None
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        """Return the unit, from the data when the description reads it there."""
+        unit_fn = self.entity_description.unit_fn
+        if unit_fn is None:
+            return super().native_unit_of_measurement
+        data = self.coordinator.data
+        unit = unit_fn(data) if data else None
+        return unit or self._restored_unit
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
