@@ -36,6 +36,7 @@ from .emaldo_lib.exceptions import (
     EmaldoE2EError,
 )
 
+from .cloud_export import EXPORT_DIR, build_export, write_export
 from .const import DOMAIN
 from .parallel_guard import cached_range_markers, log_parallel_schedule_notice
 
@@ -60,6 +61,7 @@ SERVICE_SET_EV_SCHEDULE = "set_ev_schedule"
 SERVICE_BACKFILL_SOLAR = "backfill_solar"
 SERVICE_SET_BATTERY_RANGE = "set_battery_range"
 SERVICE_SET_SCHEDULED_MODE = "set_scheduled_mode"
+SERVICE_EXPORT_CLOUD_IDENTITY = "export_cloud_identity"
 
 # Shared by set_ev_schedule and set_scheduled_mode: lists of hour integers 0-23
 # when the feature is active. Empty list or omitted key means "no hours selected".
@@ -167,6 +169,12 @@ SCHEMA_SET_EV_SCHEDULE = vol.Schema(
     {
         **_SCHEMA_HOUR_LISTS,
         vol.Optional("sync", default=False): cv.boolean,
+        vol.Optional("device_id"): cv.string,
+    }
+)
+
+SCHEMA_EXPORT_CLOUD_IDENTITY = vol.Schema(
+    {
         vol.Optional("device_id"): cv.string,
     }
 )
@@ -1077,6 +1085,80 @@ async def async_handle_set_ev_schedule(
                 await item["power"].async_request_refresh()
 
 
+async def async_handle_export_cloud_identity(
+    hass: HomeAssistant, call: ServiceCall
+) -> dict[str, Any]:
+    """Write the battery's cloud-issued identity to a private file (see cloud_export).
+
+    Uses the credentials the integration already holds, so it never logs in
+    again and never rotates the chat secret of the live session. Returns the
+    path of the file; the secrets themselves are never logged.
+    """
+    from homeassistant.components import persistent_notification
+    from homeassistant.loader import async_get_integration
+
+    schedule_coord, client = await hass.async_add_executor_job(
+        lambda: _get_coordinator_and_client(
+            hass, coordinator_key="schedule", device_id=call.data.get("device_id")
+        )
+    )
+    home_id = schedule_coord.home_id
+    device_id = schedule_coord.device_id
+    model = schedule_coord.device_model
+    if not device_id or not model:
+        raise ValueError("The Emaldo device is not known yet; try again after the first update")
+    integration = await async_get_integration(hass, DOMAIN)
+
+    def _collect() -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+        creds = client.get_e2e_credentials(home_id, device_id, model)
+        device: dict[str, Any] = {}
+        try:
+            device = next(
+                (d for d in client.list_devices(home_id) if d.get("id") == device_id), {}
+            )
+        except (EmaldoAuthError, EmaldoConnectionError) as err:
+            _LOGGER.warning("Export: device record not read (%s)", err)
+        versions: list[dict[str, Any]] = []
+        try:
+            result = client.api_request(
+                "/bmt/get-latest-ver-url/",
+                json_data={"types": ["iot"], "id": device_id, "model": model},
+            ).get("Result") or {}
+            versions = result.get("versions") or []
+        except (EmaldoAuthError, EmaldoConnectionError) as err:
+            _LOGGER.warning("Export: firmware versions not read (%s)", err)
+        if not device:
+            device = {"id": device_id, "model": model, "name": schedule_coord.device_name or ""}
+        return creds, device, versions
+
+    creds, device, versions = await hass.async_add_executor_job(_collect)
+    document = build_export(
+        creds,
+        device,
+        home_id,
+        versions,
+        exported_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        integration_version=str(integration.version),
+    )
+    path = await hass.async_add_executor_job(
+        write_export, hass.config.path(EXPORT_DIR), device_id, document
+    )
+    _LOGGER.info("Emaldo cloud identity exported to %s", path)
+    persistent_notification.async_create(
+        hass,
+        (
+            f"The cloud identity of **{device.get('name') or device_id}** was saved to "
+            f"`{path}`.\n\nThe file holds secrets that let anyone with network access "
+            "talk to the battery as your account. It is included in Home Assistant "
+            "backups. Keep a copy somewhere private (a password manager), and do not "
+            "share or commit it."
+        ),
+        title="Emaldo: cloud identity exported",
+        notification_id=f"{DOMAIN}_cloud_identity_{device_id}",
+    )
+    return {"path": path}
+
+
 async def async_handle_backfill_solar(
     hass: HomeAssistant, call: ServiceCall
 ) -> None:
@@ -1510,6 +1592,9 @@ def async_register_services(hass: HomeAssistant) -> None:
     async def handle_set_scheduled_mode(call: ServiceCall) -> None:
         await async_handle_set_scheduled_mode(hass, call)
 
+    async def handle_export_cloud_identity(call: ServiceCall) -> dict[str, Any]:
+        return await async_handle_export_cloud_identity(hass, call)
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_SET_SLOT_RANGE,
@@ -1559,6 +1644,13 @@ def async_register_services(hass: HomeAssistant) -> None:
         handle_set_scheduled_mode,
         schema=SCHEMA_SET_SCHEDULED_MODE,
     )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_EXPORT_CLOUD_IDENTITY,
+        handle_export_cloud_identity,
+        schema=SCHEMA_EXPORT_CLOUD_IDENTITY,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
 
 
 def async_unregister_services(hass: HomeAssistant) -> None:
@@ -1572,3 +1664,4 @@ def async_unregister_services(hass: HomeAssistant) -> None:
         hass.services.async_remove(DOMAIN, SERVICE_BACKFILL_SOLAR)
         hass.services.async_remove(DOMAIN, SERVICE_SET_BATTERY_RANGE)
         hass.services.async_remove(DOMAIN, SERVICE_SET_SCHEDULED_MODE)
+        hass.services.async_remove(DOMAIN, SERVICE_EXPORT_CLOUD_IDENTITY)

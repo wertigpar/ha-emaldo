@@ -63,6 +63,11 @@
     }
   },
   "entity": {
+    "button": {
+      "export_cloud_identity": {
+        "name": "Eksportér cloud-identitet"
+      }
+    },
     "sensor": {
       "battery_soc": { "name": "Batteriniveau" },
       "battery_charged_today": { "name": "Batteri ladet i dag" },

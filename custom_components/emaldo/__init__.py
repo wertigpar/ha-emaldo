@@ -45,6 +45,7 @@ from .version_notice import migrated_app_version, version_notice
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [
+    Platform.BUTTON,
     Platform.SWITCH,
     Platform.SENSOR,
     Platform.SELECT,

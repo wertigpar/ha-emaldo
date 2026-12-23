@@ -63,6 +63,11 @@
     }
   },
   "entity": {
+    "button": {
+      "export_cloud_identity": {
+        "name": "Export cloud identity"
+      }
+    },
     "sensor": {
       "battery_soc": { "name": "Battery SoC" },
       "battery_charged_today": { "name": "Battery charged today" },

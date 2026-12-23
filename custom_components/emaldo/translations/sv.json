@@ -63,6 +63,11 @@
     }
   },
   "entity": {
+    "button": {
+      "export_cloud_identity": {
+        "name": "Exportera molnidentitet"
+      }
+    },
     "sensor": {
       "battery_soc": { "name": "Batteriets laddning" },
       "battery_charged_today": { "name": "Batteri laddat idag" },
