@@ -409,6 +409,7 @@ A zero reading alone cannot tell you whether the device measured zero or the bac
 | **Peak shaving** | Switch | Turns the app's Fixed Peak Reserve (peak shaving) on or off (E2E 0x57) — see [Peak Shaving](#peak-shaving-fixed-peak-reserve) |
 | **Peak reserve** | Number | Peak shaving reserve in % (0–100) |
 | **UPS reserve** | Number | The second reserve value stored with peak shaving, in % (0–100). Writing either number keeps the other unchanged |
+| **Export cloud identity** | Button | Saves the battery's cloud-issued identity to a private file — see [`emaldo.export_cloud_identity`](#emaldoexport_cloud_identity) |
 
 The **Third-party PV**, **Sell Back to Grid**, **Sell Limit**, **Manual selling** and **Peak shaving**
 switches verify their writes: the integration reads the setting back from the device and the
@@ -756,6 +757,46 @@ data:
   emergency_pct: 20
   sync: false
 ```
+
+### `emaldo.export_cloud_identity`
+
+Saves the battery's cloud-issued identity to a private file. Only Emaldo's cloud can hand
+out this identity (the E2E end and group ids, the end and chat secrets, and the account
+user id), and it cannot be recreated if the cloud goes away. A local takeover such as
+[emaldo-local](https://github.com/wertigpar/emaldo-local) needs it, so it is worth keeping
+a copy while the cloud still answers.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `device_id` | string | no | Target a specific device; defaults to the first |
+
+The same action is available as the **Export cloud identity** button on each battery.
+
+The file is written to `emaldo_cloud_identity/<device_id>.json` in the Home Assistant
+config directory (directory mode `0700`, file mode `0600`). It contains:
+
+| Section | Contents |
+|---|---|
+| `e2e_credentials` | The credentials the integration holds |
+| `identity` | The same values under the field names of emaldo-local's `identity.json`. The battery's own `end_secret` and `reg_token` are never handed to the app, so they stay empty |
+| `device` | The device record |
+| `firmware` | The firmware versions the cloud reports, without the download URL (it expires within minutes) |
+
+The export uses the credentials the integration already has, so it does not log in again
+and does not disturb the live session. Called with a response, the service returns the
+path:
+
+```yaml
+service: emaldo.export_cloud_identity
+data:
+  device_id: YOUR_DEVICE_ID
+response_variable: export
+```
+
+> **The file holds secrets.** Anyone with it and network access can talk to the battery
+> as your account. It is included in Home Assistant backups. Keep a copy somewhere private,
+> such as a password manager, and never share or commit it. The secrets are not written to
+> the log; a persistent notification gives the path.
 
 ## Battery range and markers
 

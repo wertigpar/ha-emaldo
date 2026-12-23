@@ -33,6 +33,11 @@
   per-device write is the documented, expected behaviour until cluster-scoped
   writes exist (#88).
 
+- **README restructured** (#92): contents, quick start, entities checked
+  against the code, FAQ and troubleshooting; the dashboard examples moved to
+  `DASHBOARDS.md`. The `backfill_solar` service description now states its
+  real range (30 days by default, up to 90).
+
 ### Added
 
 - **UAC/OAuth2 login path for the app 3.0.1 API** (#95), because the vendor
@@ -46,6 +51,26 @@
   key, `kid=blackhole-app-body`, per-request `resp_key`) and the response
   `Result` JWE is decrypted with that key. Expired access tokens refresh
   automatically and a 401 is replayed once after a forced refresh.
+
+- **Grid Rewards sensors** (#91, part of #80): **Grid Rewards total**,
+  **Grid Rewards this month** and **Grid Rewards last month**, the balancing
+  income shown on the app's Grid Rewards page, read from the FCR revenue
+  summary (`get_fcr`). The total is a monetary running total without a daily
+  reset, so it works in long-term statistics. The amounts arrive in minor
+  units and are shown in the currency the backend reports. One set per home,
+  on the first device; fetched at most once an hour, and the last values are
+  kept across restarts and failed fetches. The per-day revenue call
+  (`get_revenue`) asked for in #80 is not exposed yet.
+
+- **Export of the battery's cloud identity** (#93): the service
+  `emaldo.export_cloud_identity` and an **Export cloud identity** button on
+  each battery write the cloud-issued E2E identity, the device record and the
+  reported firmware versions to `emaldo_cloud_identity/<device_id>.json` in
+  the config directory (file mode 0600). Only Emaldo's cloud can hand this
+  identity out, and a local takeover needs it if the cloud goes away. The
+  export uses the cached credentials, so it does not log in again, and the
+  secrets are never logged. **The file holds secrets and is part of Home
+  Assistant backups.** This adds the `button` platform.
 
 ### Known limitation
 
