@@ -16,6 +16,7 @@ Usage::
 
 import json
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -36,6 +37,8 @@ from .const import (
     DEFAULT_MARKER_LOW,
     DP_ENDPOINTS,
     DP_HOST,
+    RESOURCE_JWE_KID,
+    RESOURCE_JWE_PUBLIC_KEY_B64,
     SLOT_NO_OVERRIDE,
     get_app_id,
     get_app_secret,
@@ -56,6 +59,8 @@ from .exceptions import (
     EmaldoE2ESessionExpired,
 )
 from . import e2e as _e2e
+from . import jwe as _jwe
+from . import uac as _uac
 
 
 def _short_error(exc: Exception) -> str:
@@ -159,8 +164,13 @@ class EmaldoClient:
         app_secret: str | bytes | None = None,
         app_version: str = None,
         storm_state_provider: Callable[[str], Any] | None = None,
+        on_session_change: Callable[[dict], None] | None = None,
     ):
         self._session: dict = session or {}
+        # UAC token refresh is serialised across threads (one shared client
+        # serves every coordinator/executor worker); refresh tokens rotate.
+        self._uac_lock = threading.RLock()
+        self._on_session_change = on_session_change
         self._app_id = app_id if app_id is not None else get_app_id()
         resolved_secret = app_secret if app_secret is not None else get_app_secret()
         self._app_secret = (
@@ -278,13 +288,47 @@ class EmaldoClient:
         still-valid secret. The backend rotation throttle
         (``_home_refresh_last_attempt`` / ``_home_refresh_suppress_logged``)
         is also kept so a backend-wide storm cannot churn home rotations.
+
+        UAC (OAuth) sessions keep the rotating ``uac_refresh_token``: it is
+        the seed for a headless re-auth, and an invalidated access token is
+        renewed from it on the next request.
         """
+        if self._session.get("uac_refresh_token"):
+            self._session = {
+                key: self._session[key]
+                for key in (
+                    "auth_mode",
+                    "uac_refresh_token",
+                    "email",
+                    "phone",
+                    "user_id",
+                )
+                if key in self._session
+            }
+            self._session.pop("uac_access_token", None)
+            self._session.pop("uac_expires_at", None)
+            self._session.pop("token", None)
+            return
         self._session = {}
 
     @property
     def is_authenticated(self) -> bool:
-        """Whether we have a valid token."""
-        return bool(self._session.get("token"))
+        """Whether we have a valid token (legacy token or UAC refresh token)."""
+        return bool(
+            self._session.get("token")
+            or self._session.get("uac_refresh_token")
+            or self._session.get("uac_access_token")
+        )
+
+    def _notify_session_change(self) -> None:
+        """Persist the session through the injected callback, never raising."""
+        callback = self._on_session_change
+        if callback is None:
+            return
+        try:
+            callback(dict(self._session))
+        except Exception as err:  # noqa: BLE001 - persistence is best-effort
+            _LOGGER.warning("Session persistence callback failed: %s", err)
 
     def get_app_tuple(self) -> tuple[str, str | bytes, str]:
         """Return this client's app identity ``(app_id, app_secret, app_version)``.
@@ -333,6 +377,107 @@ class EmaldoClient:
                 return f"https://{DP_HOST}", DP_HOST
         return f"https://{API_HOST}", API_HOST
 
+    def _uac_api_request(
+        self,
+        url: str,
+        host: str,
+        path: str,
+        json_data: dict | None,
+    ) -> dict:
+        """POST one resource request in UAC mode (gm=6 + JWE + Bearer).
+
+        Request body: form ``gm=6&json=<JWE>``; the JWE plaintext is the usual
+        JSON payload (with ``gmtime``) plus ``resp_key`` (base64url of the
+        per-request CEK). The reply's ``Result`` is a JWE encrypted under that
+        CEK. Mirrors app 3.0.1 ``OAuthApi`` + ``ww8`` + ``sr6`` + ``vb4``.
+        """
+        for attempt in range(2):
+            access = self._session.get("uac_access_token")
+            expires_at = self._session.get("uac_expires_at") or 0
+            if not access or expires_at - time.time() <= 30:
+                access = self._uac_refresh()["access_token"]
+
+            payload: dict[str, Any] = dict(json_data or {})
+            payload["gmtime"] = make_gmtime()
+            resp_key = _jwe.response_key()
+            payload["resp_key"] = _jwe.b64url_encode(resp_key)
+            try:
+                token = _jwe.encrypt_request(
+                    json.dumps(payload, separators=(",", ":")),
+                    kid=RESOURCE_JWE_KID,
+                    public_key_b64=RESOURCE_JWE_PUBLIC_KEY_B64,
+                    resp_key=resp_key,
+                )
+            except Exception as exc:  # noqa: BLE001 - crypto failure is fatal
+                raise EmaldoAPIError(
+                    f"Resource payload encryption failed: {exc}"
+                ) from exc
+
+            try:
+                resp = self._http.post(
+                    url,
+                    data={"gm": "6", "json": token},
+                    headers={"Authorization": f"Bearer {access}"},
+                    timeout=30,
+                )
+            except requests.exceptions.ConnectionError as exc:
+                raise EmaldoConnectionError(
+                    f"Connection failed: {host}{path} — {_short_error(exc)}"
+                ) from exc
+            except requests.exceptions.Timeout as exc:
+                raise EmaldoConnectionError(
+                    f"Request timed out: {host}{path}"
+                ) from exc
+            except requests.exceptions.RequestException as exc:
+                raise EmaldoConnectionError(
+                    f"Request failed: {host}{path} — {_short_error(exc)}"
+                ) from exc
+
+            if resp.status_code == 401:
+                if attempt == 0:
+                    try:
+                        self._uac_refresh(force=True)
+                    except EmaldoAuthError:
+                        raise
+                    continue
+                raise EmaldoAuthError("UAC access token rejected (HTTP 401)")
+            if resp.status_code >= 500:
+                raise EmaldoConnectionError(
+                    f"Server error {resp.status_code}: {host}{path}"
+                )
+            resp.raise_for_status()
+            try:
+                resp_json = resp.json()
+            except ValueError as exc:
+                raise EmaldoAPIError(
+                    f"Non-JSON response from {host}{path}"
+                ) from exc
+
+            status = resp_json.get("Status", 0)
+            if status == -12:
+                if attempt == 0:
+                    self._uac_refresh(force=True)
+                    continue
+                raise EmaldoAuthError("Session expired. Call login() again.")
+            if status != 1:
+                raise EmaldoAPIError(
+                    f"API error (status={status}): "
+                    f"{resp_json.get('ErrorMessage', 'Unknown error')}",
+                    status=status,
+                    response=resp_json,
+                )
+
+            result = resp_json.get("Result", "")
+            if result and isinstance(result, str):
+                try:
+                    decrypted = _jwe.decrypt_response(result, resp_key)
+                    resp_json["Result"] = json.loads(decrypted)
+                except Exception as exc:  # noqa: BLE001
+                    resp_json["Result"] = f"[Decryption failed: {exc}]"
+            return resp_json
+
+        raise EmaldoAuthError("UAC authentication failed after refresh retry")
+
     def api_request(
         self,
         path: str,
@@ -356,6 +501,9 @@ class EmaldoClient:
         """
         base, host = self._get_base_url(path)
         url = f"{base}{path}{self._app_id}"
+
+        if need_token and self._session.get("auth_mode") == "uac":
+            return self._uac_api_request(url, host, path, json_data)
 
         form_data: dict[str, str] = {}
 
@@ -484,43 +632,169 @@ class EmaldoClient:
     # Authentication
     # ------------------------------------------------------------------
 
-    def login(self, identifier: str, password: str, *, use_phone: bool = False) -> dict:
+    def _store_uac_tokens(
+        self, data: dict, *, identifier: str | None = None, use_phone: bool = False
+    ) -> None:
+        """Store a UAC token pair (rotating refresh token) and persist it."""
+        try:
+            ttl = int(data.get("expires_in") or 3600)
+        except (TypeError, ValueError):
+            ttl = 3600
+        session = dict(self._session)
+        session.update(
+            {
+                "auth_mode": "uac",
+                "uac_access_token": data.get("access_token", ""),
+                "uac_refresh_token": data.get("refresh_token", ""),
+                # Refresh a minute early so a request never starts expired.
+                "uac_expires_at": time.time() + max(ttl - 60, 60),
+                "login_time": time.time(),
+            }
+        )
+        session.pop("token", None)
+        if identifier is not None:
+            session["email"] = "" if use_phone else identifier
+            session["phone"] = identifier if use_phone else ""
+        user = data.get("user")
+        if isinstance(user, dict):
+            for key in ("user_id", "nickname", "avatar", "uid"):
+                if key in user:
+                    session[key] = user[key]
+        self._session = session
+        self._notify_session_change()
+
+    def _uac_refresh(self, *, force: bool = False) -> dict:
+        """Return live UAC token data, refreshing (and persisting) if needed."""
+        with self._uac_lock:
+            refresh_token = self._session.get("uac_refresh_token")
+            if not refresh_token:
+                raise EmaldoAuthError("No UAC refresh token; log in again.")
+            access = self._session.get("uac_access_token")
+            expires_at = self._session.get("uac_expires_at") or 0
+            remaining = expires_at - time.time()
+            if not force and access and remaining > 30:
+                return {
+                    "access_token": access,
+                    "refresh_token": refresh_token,
+                    "expires_in": int(remaining) + 60,
+                }
+            try:
+                data = _uac.refresh(self._http, refresh_token)
+            except _uac.UacError as err:
+                # Refresh token no longer accepted: drop the pair so the next
+                # login() falls back to password/UAC login.
+                for key in ("uac_refresh_token", "uac_access_token", "uac_expires_at"):
+                    self._session.pop(key, None)
+                self._notify_session_change()
+                raise EmaldoAuthError(f"UAC refresh failed: {err}") from err
+            except requests.exceptions.RequestException as exc:
+                raise EmaldoConnectionError(
+                    f"UAC refresh connection failed: {_short_error(exc)}"
+                ) from exc
+            self._store_uac_tokens(data)
+            return data
+
+    def login(
+        self,
+        identifier: str,
+        password: str,
+        *,
+        use_phone: bool = False,
+        turnstile_response: str | None = None,
+    ) -> dict:
         """Log in with email (or phone) and password.
 
-        Args:
-            identifier: Email address or phone number.
-            password: Account password.
-            use_phone: Treat *identifier* as phone number instead of email.
-
-        Returns:
-            Session data dict (user_id, token, etc.).
-
-        Raises:
-            EmaldoAuthError: Login failed.
+        Order: stored UAC refresh token → UAC ``login-protected`` (app
+        3.0.1, preferred; legacy API is being retired, #95) → legacy
+        ``/user/login/`` fallback while the vendor still serves it.
         """
-        json_data: dict[str, Any] = {"password": password}
-        if use_phone:
-            json_data["phone"] = identifier
+        # 1. Headless UAC renewal from a persisted refresh token.
+        if self._session.get("uac_refresh_token"):
+            try:
+                return self._uac_refresh()
+            except EmaldoAuthError as err:
+                _LOGGER.info(
+                    "Stored UAC refresh token rejected (%s); trying password login",
+                    err,
+                )
+
+        # 2. UAC password login (app 3.0.1+). Preferred: the legacy API is
+        #    being retired (#95); legacy /user/login/ stays as a fallback
+        #    while it still answers. EMALDO_FORCE_LEGACY=1 skips UAC.
+        force_legacy = os.environ.get("EMALDO_FORCE_LEGACY", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        uac_error: Exception | None = None
+        try:
+            if force_legacy:
+                raise EmaldoAuthError("UAC login skipped (EMALDO_FORCE_LEGACY)")
+            data = _uac.login_protected(
+                self._http,
+                identifier,
+                password,
+                turnstile_response=turnstile_response,
+            )
+        except _uac.UacError as err:
+            uac_error = err
+            _LOGGER.info("UAC login failed (%s); trying legacy login", err)
+        except requests.exceptions.RequestException as exc:
+            uac_error = exc
+            _LOGGER.info(
+                "UAC login connection failed (%s); trying legacy login",
+                _short_error(exc),
+            )
         else:
-            json_data["email"] = identifier
+            self._store_uac_tokens(
+                data, identifier=identifier, use_phone=use_phone
+            )
+            _LOGGER.info("UAC login succeeded; using gm=6/JWE resource calls")
+            return data
 
-        result = self.api_request("/user/login/", json_data=json_data, need_token=False)
-        session_data = result.get("Result", {})
-        if not isinstance(session_data, dict) or "token" not in session_data:
-            raise EmaldoAuthError(f"Login failed: {result}")
+        # 3. Legacy /user/login/ fallback while the vendor still serves it.
+        legacy_error: Exception | None = None
+        try:
+            json_data: dict[str, Any] = {"password": password}
+            if use_phone:
+                json_data["phone"] = identifier
+            else:
+                json_data["email"] = identifier
 
-        self._session = {
-            "token": session_data["token"],
-            "user_id": session_data.get("user_id", ""),
-            "email": identifier if not use_phone else "",
-            "phone": identifier if use_phone else "",
-            "login_time": time.time(),
-        }
-        for key in ("nickname", "avatar", "uid"):
-            if key in session_data:
-                self._session[key] = session_data[key]
+            result = self.api_request(
+                "/user/login/", json_data=json_data, need_token=False
+            )
+            session_data = result.get("Result", {})
+            if not isinstance(session_data, dict) or "token" not in session_data:
+                raise EmaldoAuthError(f"Login failed: {result}")
 
-        return session_data
+            self._session = {
+                "token": session_data["token"],
+                "user_id": session_data.get("user_id", ""),
+                "email": identifier if not use_phone else "",
+                "phone": identifier if use_phone else "",
+                "login_time": time.time(),
+            }
+            for key in ("nickname", "avatar", "uid"):
+                if key in session_data:
+                    self._session[key] = session_data[key]
+            _LOGGER.info("Legacy login succeeded")
+            return session_data
+        except (
+            EmaldoAuthError,
+            EmaldoAPIError,
+            EmaldoConnectionError,
+            requests.exceptions.HTTPError,
+            ValueError,
+        ) as err:
+            legacy_error = err
+
+        detail = str(uac_error)
+        if "captcha" in detail.lower() or "turnstile" in detail.lower():
+            detail += " — UAC requires a Cloudflare Turnstile token"
+        raise EmaldoAuthError(
+            f"Login failed. UAC login: {detail}. Legacy login: {legacy_error}"
+        )
 
     # ------------------------------------------------------------------
     # Homes & devices

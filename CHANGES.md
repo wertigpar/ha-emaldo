@@ -1,5 +1,59 @@
 # Changes
 
+## v1.0.0-beta57
+
+### Fixed
+
+- **Daily statistics sensors are unavailable on a single-unit Power Core
+  because it was treated as a parallel home** (#94, since beta53). The
+  master-BMT answer's `unit_count` is the length of `bmt_models`, which
+  counts battery modules rather than units: a single-unit Power Core with
+  three BK-CL015 battery modules reported 3, the integration marked it
+  multi-unit, and every daily-statistics request went to
+  `/bmt/master/stats/...`, which returned 404. All daily statistics sensors
+  were then unavailable while the realtime sensors kept working.
+
+- **Home-aggregated master statistics are disabled** (`get_battery` /
+  `get_power` read the per-unit endpoints again). The `/bmt/master/stats/...`
+  endpoints have no caller in the official 3.0.x app, their column semantics
+  were never verified, and reading them has broken sensors on both kinds of
+  install: the master's battery/SoC sensors on a parallel home (#88, beta56
+  regression) and every daily-statistics sensor on the single-unit home
+  above (#94). Parallel detection now counts the units Home Assistant has
+  for the home instead of the backend's `unit_count`; `is_multi_unit` still
+  serves the clustering probe and the schedule notice.
+
+- **Master statistics requests now go to the data plane** (`/bmt/master/stats/`
+  was missing from the `DP_ENDPOINTS` prefix list). Kept for the day those
+  endpoints are verified live.
+
+### Changed
+
+- **The parallel-home schedule notice is logged at INFO**, not WARNING: the
+  per-device write is the documented, expected behaviour until cluster-scoped
+  writes exist (#88).
+
+### Added
+
+- **UAC/OAuth2 login path for the app 3.0.1 API** (#95), because the vendor
+  announced the legacy app/API is being retired. Login order is now: stored
+  UAC refresh token → UAC `POST https://uac.emaldo.com/api/v1/auth/login-protected`
+  (preferred) → legacy `/user/login/` fallback while it still answers. The
+  rotating refresh token is persisted to `.storage/emaldo_auth_<hash>.json`.
+  Resource requests in UAC mode use `Authorization: Bearer` plus the app's
+  `gm=6` envelope: the usual payload (including `gmtime`) is wrapped in a
+  compact JWE (`RSA-OAEP-256` + `A128CBC-HS256` to the app's embedded public
+  key, `kid=blackhole-app-body`, per-request `resp_key`) and the response
+  `Result` JWE is decrypted with that key. Expired access tokens refresh
+  automatically and a 401 is replayed once after a forced refresh.
+
+### Known limitation
+
+- If the vendor enables the Cloudflare Turnstile challenge on
+  `login-protected` (`captcha_required`), the password login cannot be
+  completed headlessly; the migration then needs a one-time interactive
+  login to obtain a refresh token. Not implemented yet.
+
 ## v1.0.0-beta56
 
 ### Fixed

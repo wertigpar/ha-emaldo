@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
+import json
+import os
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -40,7 +43,38 @@ class SharedEmaldoClient:
     # injected by the coordinator; forwarded to every EmaldoClient created
     # by this shared instance.
     storm_state_provider: Callable[[str], Any] | None = None
+    # Where the rotating UAC (OAuth) token pair is persisted between restarts.
+    session_path: str | None = None
     _lock: threading.RLock = field(default_factory=threading.RLock)
+    _io_lock: threading.RLock = field(default_factory=threading.RLock)
+
+    def _load_session(self) -> dict | None:
+        """Return the persisted UAC session, or *None* when absent/unreadable."""
+        if not self.session_path:
+            return None
+        with self._io_lock:
+            try:
+                with open(self.session_path, encoding="utf-8") as fh:
+                    stored = json.load(fh)
+            except (OSError, ValueError):
+                return None
+        return stored if isinstance(stored, dict) else None
+
+    def _persist_session(self, session: dict) -> None:
+        """Atomically write the UAC session (rotating refresh token)."""
+        if not self.session_path:
+            return
+        with self._io_lock:
+            parent = os.path.dirname(self.session_path)
+            os.makedirs(parent, exist_ok=True)
+            tmp_path = self.session_path + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as fh:
+                json.dump(session, fh, indent=2)
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, self.session_path)
 
     def ensure_client(self) -> EmaldoClient:
         """Return an authenticated client, logging in on demand.
@@ -51,13 +85,18 @@ class SharedEmaldoClient:
         """
         with self._lock:
             if self.client is None or not self.client.is_authenticated:
+                if self.client is not None:
+                    self.client.close()
                 self.client = EmaldoClient(
+                    session=self._load_session(),
                     app_id=self.app_id,
                     app_secret=self.app_secret,
                     app_version=self.app_version,
                     storm_state_provider=self.storm_state_provider,
+                    on_session_change=self._persist_session,
                 )
-                self.client.login(self.email, self.password)
+                if not self.client.is_authenticated:
+                    self.client.login(self.email, self.password)
             return self.client
 
     def reset_auth(self) -> None:
@@ -103,6 +142,10 @@ def async_acquire_shared_client(
     shared_client = store.get(key)
     if shared_client is None:
         shared_client = SharedEmaldoClient(*key)
+        digest = hashlib.sha256(repr(key).encode()).hexdigest()[:16]
+        shared_client.session_path = hass.config.path(
+            f".storage/emaldo_auth_{digest}.json"
+        )
         store[key] = shared_client
     shared_client.ref_count += 1
     return shared_client

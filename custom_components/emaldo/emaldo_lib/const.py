@@ -63,9 +63,31 @@ DEFAULT_E2E_PORT = 1050
 # Endpoints routed via the data plane host
 DP_ENDPOINTS = [
     "/bmt/stats/",
+    # Home-aggregated master stats (master unit of a multi-unit home). The
+    # app reaches them through its data-plane client (BmtStatsApi), so they
+    # must not be sent to the main API host.
+    "/bmt/master/stats/",
     "/home/get-home-fcr-predict-revenue-summary/",
     "/home/get-home-fcr-predict-revenue-daily/",
 ]
+
+# UAC (OAuth2) authentication service, app 3.0.1+ (/api/v1/auth/*). Replaces
+# the legacy app_id/app_secret login when the vendor retires it (#95).
+UAC_BASE_URL = "https://uac.emaldo.com"
+UAC_CLIENT_ID = "emaldo_app"
+
+# Resource payload JWE (gm=6): kid and RSA-2048 public key embedded in app
+# 3.0.1 (u3.f / u3.e). Public values, not secrets.
+RESOURCE_JWE_KID = "blackhole-app-body"
+RESOURCE_JWE_PUBLIC_KEY_B64 = (
+    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzltR7SC4wVUQHPTiA7vk"
+    "J2nMt77E+CfSO6CDpgSQYSJmgOxQ5F5cRGdSABfTFGPLHTMSNnvRtDdrfiaNNg2"
+    "NdIFQFCYuHEtjsTXDgC+6ZeLwLdmzY+etxukkjUHF6FK3PNPE05nmnwEiLROTZR"
+    "727iyv7Y9GMdKQrwfpCKtg8ra3DXMaHZNh1uPHt4GetYlnWdsDjz97i+Tr1WV36"
+    "RXtta0IYkNe78ehyAUmmsMZvbpvS1hb5B6Jpp4vQ7wlZZa7DofSIQBJ5SzCiBkP"
+    "NIgvbXmrv1b+Q6GiHoPrX3WCwcpT3KVUr+5LGWuU2mc+LZBUb2iHAV1u++PlP1u"
+    "TSr+dhQIDAQAB"
+)
 
 # App version check
 APP_SHORT = "emaldo_android"  # Platform identifier for version check API

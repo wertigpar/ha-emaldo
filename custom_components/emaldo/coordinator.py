@@ -233,6 +233,21 @@ class EmaldoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         master_id = info.get("id")
         return bool(master_id) and master_id == self._device_id
 
+    def _aggregate_stats_enabled(self) -> bool:
+        """Whether home-aggregated master statistics may be read.
+
+        Disabled. ``/bmt/master/stats/...`` is dormant in the official app
+        (no caller found in 3.0.x), its column semantics were never verified,
+        and reading it has taken out sensors on both kinds of install: the
+        master's battery/SoC sensors on a parallel home (#88) and every
+        daily-statistics sensor on a single-unit home that the bogus
+        ``bmt_models``-derived ``unit_count`` made look parallel (#94, 404s).
+        Keep the per-unit ``/bmt/stats/...`` requests until those endpoints
+        have been verified live; the data-plane route for them is already in
+        ``DP_ENDPOINTS``.
+        """
+        return False
+
     @property
     def home_dual_power_open(self) -> bool | None:
         """Home-level dual-power state, or *None* when unknown/unavailable."""
@@ -363,9 +378,11 @@ class EmaldoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             try:
                 client = await self.hass.async_add_executor_job(self._ensure_client)
                 await self._async_persist_device_binding()
-                # Master unit of a multi-unit home: read home-aggregated
-                # daily stats (/bmt/master/stats/...), as the official app does.
-                agg = self.is_multi_unit and self.is_master_device
+                # Home-aggregated master stats (/bmt/master/stats/...): the
+                # official app never calls them and they 404 / break sensors
+                # on live installs (#88, #94). Disabled until verified; see
+                # _aggregate_stats_enabled().
+                agg = self._aggregate_stats_enabled()
                 battery = await self.hass.async_add_executor_job(
                     functools.partial(
                         client.get_battery,

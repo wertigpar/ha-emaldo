@@ -918,6 +918,21 @@ cards:
 
 ## Troubleshooting
 
+### Sign-in after the app 3.0.1 authentication change (UAC/OAuth)
+
+The integration first uses a stored UAC refresh token, then logs in through
+the app 3.0.1 UAC endpoint (`uac.emaldo.com/api/v1/auth/login-protected`)
+with your saved account and password, and only falls back to the legacy
+`/user/login/` if UAC fails while the vendor still accepts it. A successful
+UAC login stores the rotating refresh token in
+`.storage/emaldo_auth_<hash>.json`, so later restarts sign in headlessly.
+
+If UAC login fails with a Turnstile/captcha message, the vendor is requiring
+an interactive challenge that cannot be solved from Home Assistant; the
+password cannot be used headlessly in that state. Set `EMALDO_FORCE_LEGACY=1`
+in the Home Assistant environment to skip UAC (only works while the legacy
+API still answers).
+
 ### The official Emaldo app keeps asking me to sign in again
 
 The vendor API allows **one active login per account**: every `/home/e2e-login/`

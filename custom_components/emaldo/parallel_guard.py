@@ -46,18 +46,19 @@ def is_parallel_home(
 ) -> bool:
     """Return True when this home runs more than one unit.
 
-    The backend's ``unit_count`` is not trusted on its own: a verified
-    two-unit home reported 1 while naming a master (#88). ``master_bmt`` stays
-    the gate — a home the backend has no master for is never treated as
-    parallel, so a stale second config entry cannot flip this on.
+    The backend's ``unit_count`` is deliberately **not** consulted. It is
+    ``len(bmt_models)`` from the master-BMT answer, which counts battery
+    modules rather than units: a single-unit Power Core with three
+    BK-CL015 modules reported 3 (#94), while a two-unit home whose units
+    share a model reported 1 (#88). The only reliable unit count is the
+    number of units HA has for this home.
+
+    ``master_bmt`` stays the gate — a home the backend names no master for is
+    never treated as parallel, so a stale second config entry cannot flip
+    this on.
     """
     if not master_bmt:
         return False
-    try:
-        if int(master_bmt.get("unit_count") or 0) > 1:
-            return True
-    except (TypeError, ValueError):
-        pass
     try:
         return count_home_units(domain_data, home_id) > 1
     except Exception:  # noqa: BLE001 - detection must never break a poll
@@ -117,7 +118,11 @@ def parallel_schedule_warning(coord: Any) -> str | None:
 
 
 def log_parallel_schedule_notice(coord: Any, logger: Any) -> None:
-    """Log the parallel-home limitation once for this write, if it applies."""
+    """Log the parallel-home limitation once for this write, if it applies.
+
+    Logged at INFO: the per-device write is the documented, expected behaviour
+    until cluster-scoped writes exist, so it must not be raised as a fault.
+    """
     msg = parallel_schedule_warning(coord)
     if msg:
-        logger.warning("%s", msg)
+        logger.info("%s", msg)
