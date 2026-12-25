@@ -18,6 +18,10 @@ class EmaldoAPIError(EmaldoError):
         self.response = response or {}
 
 
+class EmaldoUndecodableReply(EmaldoAPIError):
+    """The server answered, but its `Result` could not be decoded (#88)."""
+
+
 class EmaldoConnectionError(EmaldoError):
     """Network / TLS connection error."""
 

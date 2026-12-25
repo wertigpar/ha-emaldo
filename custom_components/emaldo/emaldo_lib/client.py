@@ -57,6 +57,7 @@ from .exceptions import (
     EmaldoE2EDecryptError,
     EmaldoE2EProtocolError,
     EmaldoE2ESessionExpired,
+    EmaldoUndecodableReply,
 )
 from . import e2e as _e2e
 from . import jwe as _jwe
@@ -469,14 +470,84 @@ class EmaldoClient:
 
             result = resp_json.get("Result", "")
             if result and isinstance(result, str):
-                try:
-                    decrypted = _jwe.decrypt_response(result, resp_key)
-                    resp_json["Result"] = json.loads(decrypted)
-                except Exception as exc:  # noqa: BLE001
-                    resp_json["Result"] = f"[Decryption failed: {exc}]"
+                resp_json["Result"] = self._decode_uac_result(
+                    result, resp_key, host, path
+                )
             return resp_json
 
         raise EmaldoAuthError("UAC authentication failed after refresh retry")
+
+    def _decode_uac_result(
+        self, result: str, resp_key: bytes, host: str, path: str
+    ) -> Any:
+        """Decode the ``Result`` of a gm=6 reply, or raise.
+
+        The reply is normally a JWE under the per-request key. A live
+        two-unit home got replies that are not a compact JWE at all (#88), so
+        the two other shapes the backend is known to use are tried as well:
+        plain JSON and the gm=1 encoding under the app secret.
+
+        A reply that none of them decodes raises instead of being handed on
+        as an error string: callers index the result as a dict, and the
+        string took out the schedule, the master lookup and the E2E login
+        with ``'str' object has no attribute 'get'``.
+        """
+        try:
+            return json.loads(_jwe.decrypt_response(result, resp_key))
+        except Exception as exc:  # noqa: BLE001
+            jwe_error = exc
+
+        decoded_as = None
+        value: Any = None
+        try:
+            value = json.loads(result)
+            if isinstance(value, (dict, list)):
+                decoded_as = "plain JSON"
+        except ValueError:
+            pass
+        if decoded_as is None:
+            try:
+                value = json.loads(
+                    decrypt_response_with_secret(self._app_secret, result)
+                )
+                if isinstance(value, (dict, list)):
+                    decoded_as = "gm=1 encoding"
+            except Exception:  # noqa: BLE001
+                pass
+
+        # Describe the reply without logging its content.
+        if all(c in "0123456789abcdefABCDEF" for c in result):
+            charset = "hex"
+        elif all(c.isalnum() or c in "+/=-_." for c in result):
+            charset = "base64"
+        else:
+            charset = "other"
+        shape = f"{len(result)} chars, {result.count('.')} dots, {charset}"
+
+        logged = self.__dict__.setdefault("_uac_result_shapes_logged", set())
+        if path not in logged:
+            logged.add(path)
+            _LOGGER.warning(
+                "Reply from %s%s is not a JWE (%s; %s) — %s",
+                host, path, jwe_error, shape,
+                f"read as {decoded_as}" if decoded_as else "could not be decoded",
+            )
+        if decoded_as is not None:
+            return value
+        raise EmaldoUndecodableReply(
+            f"Undecodable reply from {host}{path}: {jwe_error} ({shape})"
+        )
+
+    def _e2e_api_request(self, what: str, path: str, json_data: dict) -> dict:
+        """`api_request` for the E2E login steps.
+
+        An undecodable reply is reported as an E2E error, which is what the
+        realtime and schedule code already handles for a failed E2E login.
+        """
+        try:
+            return self.api_request(path, json_data=json_data)
+        except EmaldoUndecodableReply as exc:
+            raise EmaldoE2EError(f"{what} failed: {exc}") from exc
 
     def api_request(
         self,
@@ -1386,8 +1457,8 @@ class EmaldoClient:
                         )
                         return dict(cached[0])
 
-            home_result = self.api_request(
-                "/home/e2e-login/", json_data={"home_id": home_id}
+            home_result = self._e2e_api_request(
+                "Home e2e-login", "/home/e2e-login/", {"home_id": home_id}
             )
             home_data = home_result.get("Result", {})
             if not isinstance(home_data, dict) or "end_id" not in home_data \
@@ -1469,9 +1540,10 @@ class EmaldoClient:
         home_data = self._get_home_e2e(home_id, force_refresh=force_home_refresh)
 
         # Step 2: Device E2E login
-        dev_result = self.api_request(
+        dev_result = self._e2e_api_request(
+            "Device e2e-user-login",
             "/bmt/e2e-user-login/",
-            json_data={
+            {
                 "home_id": home_id,
                 "models": [model],
                 "page_size": 0,
@@ -1485,9 +1557,10 @@ class EmaldoClient:
         device_e2e = dev_data["e2es"][0]
 
         # Step 3: Get battery end_id
-        search_result = self.api_request(
+        search_result = self._e2e_api_request(
+            "search-bmt",
             "/bmt/search-bmt/",
-            json_data={
+            {
                 "home_id": home_id,
                 "ids": [{"id": device_id, "model": model}],
             },

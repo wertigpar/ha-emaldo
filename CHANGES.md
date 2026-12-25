@@ -1,5 +1,23 @@
 # Changes
 
+## Unreleased
+
+### Fixed
+
+- **A reply that cannot be decrypted no longer takes out the schedule, the
+  master lookup and the battery connection** (#88, since beta57). With the
+  UAC login a two-unit home got `Result` values that are not a JWE. The
+  client handed the error text on as if it were the result, so everything
+  that reads the result as a dict failed with `'str' object has no attribute
+  'get'`, and the E2E login failed for the second unit. Such a reply is now
+  also tried as plain JSON and as the gm=1 encoding; when none of them fits,
+  the request fails with a clear error and one warning per endpoint describes
+  the reply (length, shape) without logging its content.
+
+  Why the backend sends these replies is not known yet. Until it is, setting
+  the environment variable `EMALDO_FORCE_LEGACY=1` keeps the integration on
+  the legacy login.
+
 ## v1.0.0-beta57
 
 ### Fixed
