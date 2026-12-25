@@ -312,9 +312,24 @@ class EmaldoClient:
             return
         self._session = {}
 
+    @staticmethod
+    def _force_legacy() -> bool:
+        """Whether ``EMALDO_FORCE_LEGACY`` asks for the legacy login only."""
+        return os.environ.get("EMALDO_FORCE_LEGACY", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+
     @property
     def is_authenticated(self) -> bool:
-        """Whether we have a valid token (legacy token or UAC refresh token)."""
+        """Whether we have a valid token (legacy token or UAC refresh token).
+
+        With ``EMALDO_FORCE_LEGACY`` set, a stored UAC session does not
+        count, so the caller logs in again and lands on the legacy login.
+        """
+        if self._force_legacy():
+            return bool(self._session.get("token"))
         return bool(
             self._session.get("token")
             or self._session.get("uac_refresh_token")
@@ -573,7 +588,11 @@ class EmaldoClient:
         base, host = self._get_base_url(path)
         url = f"{base}{path}{self._app_id}"
 
-        if need_token and self._session.get("auth_mode") == "uac":
+        if (
+            need_token
+            and self._session.get("auth_mode") == "uac"
+            and not self._force_legacy()
+        ):
             return self._uac_api_request(url, host, path, json_data)
 
         form_data: dict[str, str] = {}
@@ -779,8 +798,10 @@ class EmaldoClient:
         3.0.1, preferred; legacy API is being retired, #95) → legacy
         ``/user/login/`` fallback while the vendor still serves it.
         """
+        force_legacy = self._force_legacy()
+
         # 1. Headless UAC renewal from a persisted refresh token.
-        if self._session.get("uac_refresh_token"):
+        if self._session.get("uac_refresh_token") and not force_legacy:
             try:
                 return self._uac_refresh()
             except EmaldoAuthError as err:
@@ -792,15 +813,10 @@ class EmaldoClient:
         # 2. UAC password login (app 3.0.1+). Preferred: the legacy API is
         #    being retired (#95); legacy /user/login/ stays as a fallback
         #    while it still answers. EMALDO_FORCE_LEGACY=1 skips UAC.
-        force_legacy = os.environ.get("EMALDO_FORCE_LEGACY", "").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-        )
         uac_error: Exception | None = None
         try:
             if force_legacy:
-                raise EmaldoAuthError("UAC login skipped (EMALDO_FORCE_LEGACY)")
+                raise _uac.UacError("UAC login skipped (EMALDO_FORCE_LEGACY)")
             data = _uac.login_protected(
                 self._http,
                 identifier,

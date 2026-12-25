@@ -1,5 +1,15 @@
 # Changes
 
+## Unreleased
+
+### Fixed
+
+- **`EMALDO_FORCE_LEGACY=1` did not select the legacy login** (since beta57).
+  On a fresh login it made the login fail outright, and on an install that
+  already had a stored UAC session it was ignored. With the variable set, a
+  stored UAC session is now skipped, the integration logs in again through
+  the legacy login, and requests use the legacy encoding.
+
 ## v1.0.0-beta58
 
 ### Fixed
