@@ -4,6 +4,17 @@
 
 ### Fixed
 
+- **Both units stuck on "reconnecting" when the API server does not speak the
+  new request format** (#88, beta57 and beta58). The debug log from beta58
+  shows the server answering every gm=6 (UAC) request in the old gm=1
+  encoding, with an empty result or a differently shaped one: it had not read
+  the request. beta58 accepted those replies as data, so the E2E login failed
+  with a result that lacked the device list. Such a reply now switches the
+  account to the legacy login: the finding is stored with the session, the
+  failed request is retried after a legacy login, and later starts go straight
+  to legacy. If the legacy login is refused as well, the finding is dropped
+  and UAC is tried again.
+
 - **`EMALDO_FORCE_LEGACY=1` did not select the legacy login** (since beta57).
   On a fresh login it made the login fail outright, and on an install that
   already had a stored UAC session it was ignored. With the variable set, a

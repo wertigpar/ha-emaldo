@@ -300,6 +300,7 @@ class EmaldoClient:
                 for key in (
                     "auth_mode",
                     "uac_refresh_token",
+                    "uac_unsupported",
                     "email",
                     "phone",
                     "user_id",
@@ -321,14 +322,19 @@ class EmaldoClient:
             "yes",
         )
 
+    def _legacy_only(self) -> bool:
+        """Whether to stay off UAC: forced by the environment, or because
+        this server answered a gm=6 request in the gm=1 encoding (#88)."""
+        return self._force_legacy() or bool(self._session.get("uac_unsupported"))
+
     @property
     def is_authenticated(self) -> bool:
         """Whether we have a valid token (legacy token or UAC refresh token).
 
-        With ``EMALDO_FORCE_LEGACY`` set, a stored UAC session does not
-        count, so the caller logs in again and lands on the legacy login.
+        In legacy-only mode a stored UAC session does not count, so the
+        caller logs in again and lands on the legacy login.
         """
-        if self._force_legacy():
+        if self._legacy_only():
             return bool(self._session.get("token"))
         return bool(
             self._session.get("token")
@@ -547,6 +553,22 @@ class EmaldoClient:
                 host, path, jwe_error, shape,
                 f"read as {decoded_as}" if decoded_as else "could not be decoded",
             )
+        if decoded_as == "gm=1 encoding":
+            # The server answered in the legacy encoding, so it did not read
+            # the gm=6 request either: the live replies were empty results or
+            # a different shape (#88). Remember it, so this and every later
+            # client logs in the legacy way, and make the caller re-login.
+            if not self._session.get("uac_unsupported"):
+                _LOGGER.warning(
+                    "%s answers gm=6 (UAC) requests in the gm=1 encoding; "
+                    "switching to the legacy login",
+                    host,
+                )
+                self._session["uac_unsupported"] = True
+                self._notify_session_change()
+            raise EmaldoAuthError(
+                f"{host} does not accept gm=6 requests; legacy login required"
+            )
         if decoded_as is not None:
             return value
         raise EmaldoUndecodableReply(
@@ -591,7 +613,7 @@ class EmaldoClient:
         if (
             need_token
             and self._session.get("auth_mode") == "uac"
-            and not self._force_legacy()
+            and not self._legacy_only()
         ):
             return self._uac_api_request(url, host, path, json_data)
 
@@ -798,7 +820,7 @@ class EmaldoClient:
         3.0.1, preferred; legacy API is being retired, #95) → legacy
         ``/user/login/`` fallback while the vendor still serves it.
         """
-        force_legacy = self._force_legacy()
+        force_legacy = self._legacy_only()
 
         # 1. Headless UAC renewal from a persisted refresh token.
         if self._session.get("uac_refresh_token") and not force_legacy:
@@ -816,7 +838,11 @@ class EmaldoClient:
         uac_error: Exception | None = None
         try:
             if force_legacy:
-                raise _uac.UacError("UAC login skipped (EMALDO_FORCE_LEGACY)")
+                raise _uac.UacError(
+                    "UAC login skipped (EMALDO_FORCE_LEGACY)"
+                    if self._force_legacy()
+                    else "UAC login skipped (server answers gm=6 in gm=1)"
+                )
             data = _uac.login_protected(
                 self._http,
                 identifier,
@@ -875,6 +901,10 @@ class EmaldoClient:
             ValueError,
         ) as err:
             legacy_error = err
+
+        if self._session.pop("uac_unsupported", None):
+            # Legacy is gone here too; let the next attempt try UAC again.
+            self._notify_session_change()
 
         detail = str(uac_error)
         if "captcha" in detail.lower() or "turnstile" in detail.lower():
